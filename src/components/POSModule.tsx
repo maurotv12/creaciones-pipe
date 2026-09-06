@@ -1,0 +1,655 @@
+'use client';
+
+import React, { useState, useEffect } from 'react';
+import {
+  Search,
+  ShoppingCart,
+  Trash2,
+  Plus,
+  Minus,
+  Check,
+  CreditCard,
+  Banknote,
+  Smartphone,
+  School,
+  AlertCircle
+} from 'lucide-react';
+import { supabase } from '@/lib/supabase';
+import { Colegio, Producto, Variante, SesionCaja, ConfiguracionNegocio } from '@/lib/types';
+import { formatCurrency } from '@/lib/formatters';
+import { TicketImpresion, TicketData } from './TicketImpresion';
+
+interface CartItem {
+  varianteId: string;
+  productoId: string;
+  nombreProducto: string;
+  colegioNombre: string;
+  talla: string;
+  precio: number;
+  cantidad: number;
+  stockDisponible: number;
+}
+
+interface POSModuleProps {
+  sesionActiva: SesionCaja | null;
+  config: ConfiguracionNegocio | null;
+  onOpenCajaTab: () => void;
+}
+
+export const POSModule: React.FC<POSModuleProps> = ({
+  sesionActiva,
+  config,
+  onOpenCajaTab
+}) => {
+  const [colegios, setColegios] = useState<Colegio[]>([]);
+  const [productos, setProductos] = useState<Producto[]>([]);
+  const [selectedColegio, setSelectedColegio] = useState<string>('todos');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [cart, setCart] = useState<CartItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Estados de cobro
+  const [showCobroModal, setShowCobroModal] = useState(false);
+  const [metodoPago, setMetodoPago] = useState<'efectivo' | 'transferencia' | 'mixto'>('efectivo');
+  const [montoRecibido, setMontoRecibido] = useState<string>('');
+  const [clienteNombre, setClienteNombre] = useState('');
+  const [clienteTelefono, setClienteTelefono] = useState('');
+  const [processingVenta, setProcessingVenta] = useState(false);
+
+  // Estado del ticket para imprimir
+  const [ticketParaImprimir, setTicketParaImprimir] = useState<TicketData | null>(null);
+
+  useEffect(() => {
+    loadData();
+  }, []);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const { data: colData } = await supabase
+        .from('colegios')
+        .select('*')
+        .order('nombre');
+      if (colData) setColegios(colData);
+
+      const { data: prodData } = await supabase
+        .from('productos')
+        .select(`
+          *,
+          colegios (*),
+          categorias (*),
+          variantes (*)
+        `)
+        .eq('activo', true)
+        .order('nombre');
+
+      if (prodData) setProductos(prodData as Producto[]);
+    } catch (err) {
+      console.error('Error cargando catálogo:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const addToCart = (producto: Producto, variante: Variante) => {
+    if (variante.stock <= 0) return;
+
+    setCart((prev) => {
+      const existing = prev.find((item) => item.varianteId === variante.id);
+      if (existing) {
+        if (existing.cantidad >= variante.stock) return prev; // Límite de stock
+        return prev.map((item) =>
+          item.varianteId === variante.id
+            ? { ...item, cantidad: item.cantidad + 1 }
+            : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          varianteId: variante.id,
+          productoId: producto.id,
+          nombreProducto: producto.nombre,
+          colegioNombre: producto.colegios?.nombre || 'General',
+          talla: variante.talla,
+          precio: variante.precio,
+          cantidad: 1,
+          stockDisponible: variante.stock,
+        },
+      ];
+    });
+  };
+
+  const updateQuantity = (varianteId: string, delta: number) => {
+    setCart((prev) =>
+      prev
+        .map((item) => {
+          if (item.varianteId === varianteId) {
+            const newQty = item.cantidad + delta;
+            if (newQty <= 0) return null;
+            if (newQty > item.stockDisponible) return item;
+            return { ...item, cantidad: newQty };
+          }
+          return item;
+        })
+        .filter(Boolean) as CartItem[]
+    );
+  };
+
+  const removeFromCart = (varianteId: string) => {
+    setCart((prev) => prev.filter((item) => item.varianteId !== varianteId));
+  };
+
+  const totalVenta = cart.reduce((acc, item) => acc + item.precio * item.cantidad, 0);
+  const numMontoRecibido = parseFloat(montoRecibido) || 0;
+  const cambio = metodoPago === 'efectivo' && numMontoRecibido >= totalVenta ? numMontoRecibido - totalVenta : 0;
+
+  // Filtrado de productos
+  const filteredProductos = productos.filter((p) => {
+    const matchesColegio = selectedColegio === 'todos' || p.colegio_id === selectedColegio;
+    const matchesSearch =
+      p.nombre.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      p.colegios?.nombre?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      p.variantes?.some((v) => v.talla.toLowerCase().includes(searchQuery.toLowerCase()));
+    return matchesColegio && matchesSearch;
+  });
+
+  const handleProcesarVenta = async () => {
+    if (cart.length === 0) return;
+    if (metodoPago === 'efectivo' && numMontoRecibido > 0 && numMontoRecibido < totalVenta) {
+      alert('El monto en efectivo recibido es menor al total de la venta.');
+      return;
+    }
+
+    setProcessingVenta(true);
+    try {
+      // 1. Crear registro de venta
+      const { data: ventaData, error: ventaError } = await supabase
+        .from('ventas')
+        .insert({
+          sesion_caja_id: sesionActiva ? sesionActiva.id : null,
+          cliente_nombre: clienteNombre.trim() || null,
+          cliente_telefono: clienteTelefono.trim() || null,
+          metodo_pago: metodoPago,
+          total: totalVenta,
+          monto_recibido: metodoPago === 'efectivo' ? (numMontoRecibido || totalVenta) : totalVenta,
+          cambio: cambio,
+        })
+        .select()
+        .single();
+
+      if (ventaError) throw ventaError;
+
+      // 2. Insertar detalles de la venta
+      const detalles = cart.map((item) => ({
+        venta_id: ventaData.id,
+        variante_id: item.varianteId,
+        nombre_producto: `${item.nombreProducto} (${item.colegioNombre})`,
+        talla: item.talla,
+        cantidad: item.cantidad,
+        precio_unitario: item.precio,
+        subtotal: item.precio * item.cantidad,
+      }));
+
+      const { error: detError } = await supabase.from('detalles_venta').insert(detalles);
+      if (detError) throw detError;
+
+      // 3. Descontar stock de cada variante en la base de datos
+      for (const item of cart) {
+        const nuevoStock = Math.max(0, item.stockDisponible - item.cantidad);
+        await supabase
+          .from('variantes')
+          .update({ stock: nuevoStock })
+          .eq('id', item.varianteId);
+      }
+
+      // 4. Preparar ticket para impresión y WhatsApp
+      setTicketParaImprimir({
+        tipo: 'venta',
+        fecha: new Date().toISOString(),
+        clienteNombre: clienteNombre || undefined,
+        clienteTelefono: clienteTelefono || undefined,
+        items: cart.map((i) => ({
+          nombre: `${i.nombreProducto}`,
+          talla: i.talla,
+          cantidad: i.cantidad,
+          precioUnitario: i.precio,
+          subtotal: i.precio * i.cantidad,
+        })),
+        metodoPago,
+        total: totalVenta,
+        montoRecibido: metodoPago === 'efectivo' ? (numMontoRecibido || totalVenta) : totalVenta,
+        cambio: cambio,
+      });
+
+      // Limpiar carrito y modal
+      setCart([]);
+      setClienteNombre('');
+      setClienteTelefono('');
+      setMontoRecibido('');
+      setShowCobroModal(false);
+
+      // Recargar catálogo actualizado
+      loadData();
+    } catch (err: any) {
+      console.error('Error procesando venta:', err);
+      alert('Hubo un error al registrar la venta: ' + err.message);
+    } finally {
+      setProcessingVenta(false);
+    }
+  };
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-8">
+      
+      {/* Aviso de Caja Cerrada si no hay turno abierto */}
+      {!sesionActiva && (
+        <div className="mb-6 p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-amber-900 shadow-sm">
+          <div className="flex items-center gap-3">
+            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+            <p className="text-sm">
+              <strong>Atención:</strong> No hay un turno de caja abierto. Puedes realizar ventas, pero se recomienda abrir la caja para llevar el conteo exacto de efectivo del día.
+            </p>
+          </div>
+          <button
+            onClick={onOpenCajaTab}
+            className="whitespace-nowrap px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition-colors shadow-sm"
+          >
+            Abrir Caja Ahora
+          </button>
+        </div>
+      )}
+
+      {/* Grid Principal: Catálogo de Uniformes a la izquierda, Carrito/Caja a la derecha */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        
+        {/* COLUMNA IZQUIERDA: Búsqueda y Catálogo (8 cols) */}
+        <div className="lg:col-span-7 xl:col-span-8 space-y-4">
+          
+          {/* Barra de Filtros: Colegios y Búsqueda */}
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+            <div className="flex flex-col sm:flex-row gap-3">
+              
+              {/* Selector de Colegio */}
+              <div className="sm:w-1/2 relative">
+                <School className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <select
+                  value={selectedColegio}
+                  onChange={(e) => setSelectedColegio(e.target.value)}
+                  className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+                >
+                  <option value="todos">Todos los Colegios ({colegios.length})</option>
+                  {colegios.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nombre}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Buscador de Prenda o Talla */}
+              <div className="sm:w-1/2 relative">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Buscar prenda, polo, falda, talla..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+                />
+              </div>
+
+            </div>
+          </div>
+
+          {/* Listado de Prendas */}
+          {loading ? (
+            <div className="bg-white rounded-2xl p-12 text-center text-slate-400">
+              <div className="inline-block animate-spin rounded-full h-8 w-8 border-4 border-blue-600 border-t-transparent mb-3" />
+              <p className="text-sm font-medium">Cargando catálogo de uniformes...</p>
+            </div>
+          ) : filteredProductos.length === 0 ? (
+            <div className="bg-white rounded-2xl p-12 text-center text-slate-500 border border-slate-200">
+              <p className="font-semibold text-base">No se encontraron prendas con este criterio</p>
+              <p className="text-xs text-slate-400 mt-1">Prueba seleccionando otro colegio o agregando prendas en la pestaña de Inventario.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+              {filteredProductos.map((prod) => (
+                <div
+                  key={prod.id}
+                  className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm hover:border-blue-300 transition-all flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2 mb-1">
+                      <span className="inline-block text-[11px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md">
+                        {prod.colegios?.nombre || 'General'}
+                      </span>
+                      {prod.categorias && (
+                        <span className="text-[11px] text-slate-500 font-medium">
+                          {prod.categorias.nombre}
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="font-bold text-slate-800 text-sm leading-snug">
+                      {prod.nombre}
+                    </h3>
+                    {prod.descripcion && (
+                      <p className="text-xs text-slate-400 mt-0.5 line-clamp-1">{prod.descripcion}</p>
+                    )}
+                  </div>
+
+                  {/* Selector de Tallas con su Stock y Precio */}
+                  <div className="mt-4 pt-3 border-t border-slate-100">
+                    <p className="text-[11px] font-bold text-slate-500 mb-2">Tallas disponibles:</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {prod.variantes && prod.variantes.length > 0 ? (
+                        prod.variantes.map((v) => {
+                          const sinStock = v.stock <= 0;
+                          return (
+                            <button
+                              key={v.id}
+                              disabled={sinStock}
+                              onClick={() => addToCart(prod, v)}
+                              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                                sinStock
+                                  ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed line-through'
+                                  : 'bg-slate-50 hover:bg-blue-600 hover:text-white text-slate-700 border border-slate-200 hover:border-blue-600 active:scale-95 shadow-sm'
+                              }`}
+                              title={sinStock ? 'Agotado' : `${v.talla}: ${v.stock} disponibles`}
+                            >
+                              <span>{v.talla}</span>
+                              <span className="text-[10px] opacity-80">
+                                {formatCurrency(v.precio)}
+                              </span>
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full ${
+                                  v.stock > 2 ? 'bg-emerald-500' : v.stock > 0 ? 'bg-amber-500' : 'bg-rose-500'
+                                }`}
+                              />
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <span className="text-xs text-slate-400 italic">Sin tallas registradas</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+        </div>
+
+        {/* COLUMNA DERECHA: Carrito de Compra / Mostrador de Caja (4-5 cols) */}
+        <div className="lg:col-span-5 xl:col-span-4 sticky top-20">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-md overflow-hidden flex flex-col max-h-[calc(100vh-6rem)]">
+            
+            {/* Encabezado del Carrito */}
+            <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShoppingCart className="w-5 h-5 text-blue-400" />
+                <h2 className="font-bold text-sm tracking-wide">Venta en Curso</h2>
+              </div>
+              <span className="bg-blue-600 text-white text-xs font-bold px-2.5 py-0.5 rounded-full">
+                {cart.reduce((a, b) => a + b.cantidad, 0)} {cart.reduce((a, b) => a + b.cantidad, 0) === 1 ? 'prenda' : 'prendas'}
+              </span>
+            </div>
+
+            {/* Lista de Items en Carrito */}
+            <div className="p-4 flex-1 overflow-y-auto divide-y divide-slate-100 space-y-3 min-h-[160px] max-h-[320px]">
+              {cart.length === 0 ? (
+                <div className="py-12 text-center text-slate-400">
+                  <ShoppingCart className="w-10 h-10 mx-auto text-slate-200 mb-2" />
+                  <p className="text-sm font-medium">El mostrador está vacío</p>
+                  <p className="text-xs mt-1">Haz clic en una talla del catálogo para agregarla a la venta.</p>
+                </div>
+              ) : (
+                cart.map((item) => (
+                  <div key={item.varianteId} className="pt-3 first:pt-0 flex items-center justify-between gap-2">
+                    <div className="flex-1 min-w-0">
+                      <h4 className="text-xs font-bold text-slate-800 truncate">
+                        {item.nombreProducto}
+                      </h4>
+                      <p className="text-[11px] text-slate-500">
+                        {item.colegioNombre} • <span className="font-semibold text-blue-600">Talla {item.talla}</span>
+                      </p>
+                      <p className="text-xs font-semibold text-slate-900 mt-0.5">
+                        {formatCurrency(item.precio * item.cantidad)}
+                      </p>
+                    </div>
+
+                    {/* Controles de Cantidad (+ / -) */}
+                    <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
+                      <button
+                        onClick={() => updateQuantity(item.varianteId, -1)}
+                        className="w-6 h-6 rounded-lg bg-white shadow-xs flex items-center justify-center text-slate-600 hover:text-slate-900 active:scale-95"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <span className="w-5 text-center text-xs font-bold text-slate-800">
+                        {item.cantidad}
+                      </span>
+                      <button
+                        onClick={() => updateQuantity(item.varianteId, 1)}
+                        disabled={item.cantidad >= item.stockDisponible}
+                        className="w-6 h-6 rounded-lg bg-white shadow-xs flex items-center justify-center text-slate-600 hover:text-slate-900 active:scale-95 disabled:opacity-40"
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    {/* Eliminar item */}
+                    <button
+                      onClick={() => removeFromCart(item.varianteId)}
+                      className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition-colors"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Resumen y Botón de Cobrar */}
+            {cart.length > 0 && (
+              <div className="p-4 bg-slate-50 border-t border-slate-200 space-y-3">
+                <div className="flex justify-between items-baseline">
+                  <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total a Pagar</span>
+                  <span className="text-2xl font-black text-slate-900">
+                    {formatCurrency(totalVenta)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() => setCart([])}
+                    className="py-3 px-3 rounded-xl border border-slate-300 text-slate-600 font-bold text-xs hover:bg-slate-200 transition-colors"
+                  >
+                    Vaciar
+                  </button>
+                  <button
+                    onClick={() => setShowCobroModal(true)}
+                    className="py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-sm shadow-md shadow-blue-500/20 transition-all flex items-center justify-center gap-2"
+                  >
+                    <span>Cobrar</span>
+                    <Check className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+          </div>
+        </div>
+
+      </div>
+
+      {/* MODAL DE COBRO Y PAGO */}
+      {showCobroModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200">
+            
+            <div className="p-6 bg-slate-900 text-white">
+              <span className="text-xs font-semibold text-blue-400 uppercase tracking-wider">Confirmar Cobro</span>
+              <div className="text-3xl font-black mt-1">
+                {formatCurrency(totalVenta)}
+              </div>
+            </div>
+
+            <div className="p-6 space-y-4">
+              
+              {/* Selección de Método de Pago */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase mb-2">
+                  Método de Pago
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMetodoPago('efectivo')}
+                    className={`py-3 rounded-xl flex flex-col items-center gap-1 text-xs font-bold border transition-all ${
+                      metodoPago === 'efectivo'
+                        ? 'bg-blue-50 border-blue-600 text-blue-700 shadow-sm'
+                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Banknote className="w-5 h-5" />
+                    <span>Efectivo</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMetodoPago('transferencia')}
+                    className={`py-3 rounded-xl flex flex-col items-center gap-1 text-xs font-bold border transition-all ${
+                      metodoPago === 'transferencia'
+                        ? 'bg-blue-50 border-blue-600 text-blue-700 shadow-sm'
+                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Smartphone className="w-5 h-5" />
+                    <span>Transferencia</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMetodoPago('mixto')}
+                    className={`py-3 rounded-xl flex flex-col items-center gap-1 text-xs font-bold border transition-all ${
+                      metodoPago === 'mixto'
+                        ? 'bg-blue-50 border-blue-600 text-blue-700 shadow-sm'
+                        : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <CreditCard className="w-5 h-5" />
+                    <span>Mixto/Otro</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Si es Efectivo: Monto recibido y vueltos automáticos */}
+              {metodoPago === 'efectivo' && (
+                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">
+                      Dinero Recibido en Efectivo:
+                    </label>
+                    <input
+                      type="number"
+                      placeholder={`Ej: ${totalVenta}`}
+                      value={montoRecibido}
+                      onChange={(e) => setMontoRecibido(e.target.value)}
+                      className="w-full px-3 py-2.5 bg-white border border-slate-300 rounded-xl text-lg font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+
+                  {/* Botones de sugerencia rápida */}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setMontoRecibido(totalVenta.toString())}
+                      className="flex-1 py-1.5 bg-white border border-slate-200 text-[11px] font-bold rounded-lg hover:bg-slate-100 text-slate-700"
+                    >
+                      Exacto
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMontoRecibido('50000')}
+                      className="flex-1 py-1.5 bg-white border border-slate-200 text-[11px] font-bold rounded-lg hover:bg-slate-100 text-slate-700"
+                    >
+                      $50.000
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMontoRecibido('100000')}
+                      className="flex-1 py-1.5 bg-white border border-slate-200 text-[11px] font-bold rounded-lg hover:bg-slate-100 text-slate-700"
+                    >
+                      $100.000
+                    </button>
+                  </div>
+
+                  {numMontoRecibido >= totalVenta && (
+                    <div className="pt-2 border-t border-slate-200 flex justify-between items-center text-emerald-700">
+                      <span className="text-xs font-bold uppercase">Cambio / Vueltos:</span>
+                      <span className="text-xl font-black">{formatCurrency(cambio)}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Datos Opcionales del Cliente (para WhatsApp o ticket) */}
+              <div className="space-y-2 pt-2 border-t border-slate-100">
+                <span className="block text-xs font-bold text-slate-500 uppercase">
+                  Datos del Cliente (Opcional)
+                </span>
+                <input
+                  type="text"
+                  placeholder="Nombre del cliente o acudiente"
+                  value={clienteNombre}
+                  onChange={(e) => setClienteNombre(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+                <input
+                  type="tel"
+                  placeholder="Número de WhatsApp (ej: 3001234567)"
+                  value={clienteTelefono}
+                  onChange={(e) => setClienteTelefono(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              {/* Botones de acción */}
+              <div className="flex gap-3 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setShowCobroModal(false)}
+                  className="flex-1 py-3 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={processingVenta}
+                  onClick={handleProcesarVenta}
+                  className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold shadow-md shadow-emerald-500/20 transition-all disabled:opacity-50 flex items-center justify-center gap-2"
+                >
+                  {processingVenta ? 'Guardando...' : 'Finalizar Venta'}
+                </button>
+              </div>
+
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE IMPRESIÓN DIGITALPOS Y WHATSAPP */}
+      {ticketParaImprimir && (
+        <TicketImpresion
+          data={ticketParaImprimir}
+          config={config}
+          onClose={() => setTicketParaImprimir(null)}
+        />
+      )}
+
+    </div>
+  );
+};

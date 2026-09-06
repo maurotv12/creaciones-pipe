@@ -1,0 +1,333 @@
+'use client';
+
+import React from 'react';
+import { Printer, MessageCircle, X, CheckCircle2 } from 'lucide-react';
+import { ConfiguracionNegocio } from '@/lib/types';
+import { formatCurrency, formatDateTime, formatDate, generateWhatsAppLink } from '@/lib/formatters';
+
+export interface TicketData {
+  tipo: 'venta' | 'pedido' | 'cierre_caja';
+  titulo?: string;
+  fecha: string;
+  clienteNombre?: string;
+  clienteTelefono?: string;
+  colegio?: string;
+  // Para ventas
+  items?: {
+    nombre: string;
+    talla: string;
+    cantidad: number;
+    precioUnitario: number;
+    subtotal: number;
+  }[];
+  metodoPago?: string;
+  total?: number;
+  montoRecibido?: number;
+  cambio?: number;
+  // Para pedidos
+  descripcionPrenda?: string;
+  tallaOMedidas?: string;
+  abonoRecibido?: number;
+  saldoPendiente?: number;
+  fechaEntrega?: string;
+  notas?: string;
+  // Para cierre de caja
+  montoApertura?: number;
+  totalVentasEfectivo?: number;
+  totalAbonosEfectivo?: number;
+  totalEgresos?: number;
+  efectivoEsperado?: number;
+  efectivoContado?: number;
+  diferencia?: number;
+}
+
+interface TicketImpresionProps {
+  data: TicketData;
+  config: ConfiguracionNegocio | null;
+  onClose: () => void;
+}
+
+export const TicketImpresion: React.FC<TicketImpresionProps> = ({
+  data,
+  config,
+  onClose
+}) => {
+  const nombreNegocio = config?.nombre_negocio || 'Creaciones Pipe';
+  const telefonoWhatsApp = config?.telefono_whatsapp || '';
+  const direccion = config?.direccion || '';
+  const mensajePie = config?.mensaje_ticket || '¡Gracias por su compra!';
+  const anchoMm = config?.ancho_papel_mm === 80 ? 80 : 58;
+
+  const handlePrint = () => {
+    window.print();
+  };
+
+  // Generar texto para WhatsApp
+  const generateWhatsAppMessage = (): string => {
+    let msg = `*${nombreNegocio}*\n`;
+    if (telefonoWhatsApp) msg += `📞 Tel: ${telefonoWhatsApp}\n`;
+    if (direccion) msg += `📍 ${direccion}\n`;
+    msg += `--------------------------------\n`;
+
+    if (data.tipo === 'venta') {
+      msg += `🧾 *COMPROBANTE DE COMPRA*\n`;
+      msg += `📅 Fecha: ${formatDateTime(data.fecha)}\n`;
+      if (data.clienteNombre) msg += `👤 Cliente: ${data.clienteNombre}\n`;
+      msg += `--------------------------------\n`;
+      if (data.items) {
+        data.items.forEach((item) => {
+          msg += `• ${item.cantidad}x ${item.nombre} (Talla ${item.talla}) - ${formatCurrency(item.subtotal)}\n`;
+        });
+      }
+      msg += `--------------------------------\n`;
+      msg += `*TOTAL: ${formatCurrency(data.total || 0)}*\n`;
+      msg += `💳 Pago: ${data.metodoPago?.toUpperCase() || 'EFECTIVO'}\n`;
+      if (data.cambio && data.cambio > 0) {
+        msg += `💵 Cambio: ${formatCurrency(data.cambio)}\n`;
+      }
+    } else if (data.tipo === 'pedido') {
+      msg += `✂️ *COMPROBANTE DE PEDIDO / ENCARGO*\n`;
+      msg += `📅 Fecha: ${formatDateTime(data.fecha)}\n`;
+      msg += `👤 Cliente: ${data.clienteNombre}\n`;
+      if (data.colegio) msg += `🏫 Colegio: ${data.colegio}\n`;
+      msg += `👗 Prenda: ${data.descripcionPrenda}\n`;
+      msg += `📏 Talla/Medidas: ${data.tallaOMedidas}\n`;
+      if (data.fechaEntrega) msg += `📦 Entrega estimada: ${formatDate(data.fechaEntrega)}\n`;
+      msg += `--------------------------------\n`;
+      msg += `Total Pedido: ${formatCurrency(data.total || 0)}\n`;
+      msg += `Abono Realizado: ${formatCurrency(data.abonoRecibido || 0)}\n`;
+      msg += `*SALDO PENDIENTE: ${formatCurrency(data.saldoPendiente || 0)}*\n`;
+      if (data.notas) msg += `📝 Notas: ${data.notas}\n`;
+    }
+
+    msg += `--------------------------------\n`;
+    msg += `${mensajePie}\n`;
+    return msg;
+  };
+
+  const whatsAppUrl = data.clienteTelefono
+    ? generateWhatsAppLink(data.clienteTelefono, generateWhatsAppMessage())
+    : generateWhatsAppLink(telefonoWhatsApp, generateWhatsAppMessage());
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+      <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200">
+        
+        {/* Cabecera del Modal */}
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50 print:hidden">
+          <div className="flex items-center gap-2 text-emerald-600">
+            <CheckCircle2 className="w-5 h-5" />
+            <span className="font-bold text-slate-800 text-sm">
+              {data.tipo === 'venta' ? '¡Venta Registrada con Éxito!' : data.tipo === 'pedido' ? '¡Pedido Registrado con Éxito!' : 'Arqueo de Caja'}
+            </span>
+          </div>
+          <button
+            onClick={onClose}
+            className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-200 transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Previsualización del Ticket (formato papel térmico) */}
+        <div className="p-6 bg-slate-100 flex justify-center">
+          <div
+            id="ticket-impresion"
+            className={`bg-white p-5 rounded-lg shadow-sm border border-slate-300 font-mono text-slate-900 text-xs leading-relaxed ${
+              anchoMm === 80 ? 'ticket-80mm w-80' : 'ticket-58mm w-64'
+            }`}
+          >
+            {/* Encabezado del Ticket */}
+            <div className="text-center mb-3">
+              <h2 className="font-bold text-sm tracking-wide uppercase">{nombreNegocio}</h2>
+              <p className="text-[11px] text-slate-600">Uniformes Escolares & Confección</p>
+              {telefonoWhatsApp && <p className="text-[11px]">Tel: {telefonoWhatsApp}</p>}
+              {direccion && <p className="text-[11px]">{direccion}</p>}
+              <p className="text-[10px] mt-1 text-slate-500">{formatDateTime(data.fecha)}</p>
+            </div>
+
+            <div className="border-t border-dashed border-slate-400 my-2" />
+
+            {/* CUERPO: VENTA */}
+            {data.tipo === 'venta' && (
+              <>
+                <div className="text-center font-bold mb-2">TICKET DE COMPRA</div>
+                {data.clienteNombre && (
+                  <p className="mb-2">Cliente: {data.clienteNombre}</p>
+                )}
+
+                <div className="border-t border-dashed border-slate-300 my-2" />
+
+                <table className="w-full text-left my-2">
+                  <thead>
+                    <tr className="border-b border-slate-300">
+                      <th className="py-1">Cant/Desc</th>
+                      <th className="py-1 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.items?.map((item, idx) => (
+                      <tr key={idx} className="border-b border-slate-100">
+                        <td className="py-1">
+                          <div>{item.cantidad}x {item.nombre}</div>
+                          <div className="text-[10px] text-slate-500">Talla: {item.talla} (${item.precioUnitario})</div>
+                        </td>
+                        <td className="py-1 text-right align-top font-semibold">
+                          {formatCurrency(item.subtotal)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div className="border-t border-dashed border-slate-400 my-2" />
+
+                <div className="space-y-1">
+                  <div className="flex justify-between font-bold text-sm">
+                    <span>TOTAL:</span>
+                    <span>{formatCurrency(data.total || 0)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Método de pago:</span>
+                    <span className="uppercase">{data.metodoPago || 'Efectivo'}</span>
+                  </div>
+                  {data.montoRecibido ? (
+                    <div className="flex justify-between">
+                      <span>Recibido:</span>
+                      <span>{formatCurrency(data.montoRecibido)}</span>
+                    </div>
+                  ) : null}
+                  {data.cambio !== undefined && data.cambio > 0 ? (
+                    <div className="flex justify-between font-bold">
+                      <span>Cambio / Vueltos:</span>
+                      <span>{formatCurrency(data.cambio)}</span>
+                    </div>
+                  ) : null}
+                </div>
+              </>
+            )}
+
+            {/* CUERPO: PEDIDO / ENCARGO */}
+            {data.tipo === 'pedido' && (
+              <>
+                <div className="text-center font-bold mb-2">RECIBO DE PEDIDO</div>
+                <p><strong>Cliente:</strong> {data.clienteNombre}</p>
+                {data.clienteTelefono && <p><strong>Tel:</strong> {data.clienteTelefono}</p>}
+                {data.colegio && <p><strong>Colegio:</strong> {data.colegio}</p>}
+                
+                <div className="border-t border-dashed border-slate-300 my-2" />
+                
+                <p><strong>Prenda:</strong> {data.descripcionPrenda}</p>
+                <p><strong>Talla/Medidas:</strong> {data.tallaOMedidas}</p>
+                {data.fechaEntrega && (
+                  <p className="mt-1"><strong>Fecha Entrega:</strong> {formatDate(data.fechaEntrega)}</p>
+                )}
+
+                <div className="border-t border-dashed border-slate-400 my-2" />
+
+                <div className="space-y-1">
+                  <div className="flex justify-between">
+                    <span>Valor Total:</span>
+                    <span>{formatCurrency(data.total || 0)}</span>
+                  </div>
+                  <div className="flex justify-between font-semibold text-emerald-700">
+                    <span>Abono Realizado:</span>
+                    <span>{formatCurrency(data.abonoRecibido || 0)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-sm text-rose-700 pt-1 border-t border-slate-200">
+                    <span>SALDO PENDIENTE:</span>
+                    <span>{formatCurrency(data.saldoPendiente || 0)}</span>
+                  </div>
+                </div>
+
+                {data.notas && (
+                  <p className="text-[10px] mt-2 italic text-slate-600">Nota: {data.notas}</p>
+                )}
+              </>
+            )}
+
+            {/* CUERPO: CIERRE DE CAJA */}
+            {data.tipo === 'cierre_caja' && (
+              <>
+                <div className="text-center font-bold mb-2">ARQUEO Y CIERRE DE CAJA</div>
+                <div className="border-t border-dashed border-slate-300 my-2" />
+                <div className="space-y-1">
+                  <div className="flex justify-between">
+                    <span>Base de Apertura:</span>
+                    <span>{formatCurrency(data.montoApertura || 0)}</span>
+                  </div>
+                  <div className="flex justify-between text-emerald-700">
+                    <span>(+) Ventas Efectivo:</span>
+                    <span>{formatCurrency(data.totalVentasEfectivo || 0)}</span>
+                  </div>
+                  <div className="flex justify-between text-emerald-700">
+                    <span>(+) Abonos Efectivo:</span>
+                    <span>{formatCurrency(data.totalAbonosEfectivo || 0)}</span>
+                  </div>
+                  <div className="flex justify-between text-rose-700">
+                    <span>(-) Gastos/Egresos:</span>
+                    <span>{formatCurrency(data.totalEgresos || 0)}</span>
+                  </div>
+                  <div className="border-t border-dashed border-slate-400 my-1" />
+                  <div className="flex justify-between font-bold">
+                    <span>Total Esperado:</span>
+                    <span>{formatCurrency(data.efectivoEsperado || 0)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold">
+                    <span>Total Contado:</span>
+                    <span>{formatCurrency(data.efectivoContado || 0)}</span>
+                  </div>
+                  <div className={`flex justify-between font-bold ${
+                    (data.diferencia || 0) < 0 ? 'text-rose-600' : 'text-emerald-600'
+                  }`}>
+                    <span>Diferencia:</span>
+                    <span>{formatCurrency(data.diferencia || 0)}</span>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="border-t border-dashed border-slate-400 my-3" />
+
+            {/* Pie de Página */}
+            <div className="text-center text-[10px] text-slate-500">
+              <p>{mensajePie}</p>
+              <p className="mt-1">Impresora DigitalPOS {anchoMm}mm</p>
+            </div>
+          </div>
+        </div>
+
+        {/* Acciones del Modal */}
+        <div className="p-4 bg-white border-t border-slate-200 flex flex-col sm:flex-row gap-3 print:hidden">
+          <button
+            onClick={handlePrint}
+            className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-md shadow-blue-500/20 transition-colors"
+          >
+            <Printer className="w-4 h-4" />
+            Imprimir en DigitalPOS
+          </button>
+
+          <a
+            href={whatsAppUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md shadow-emerald-500/20 transition-colors"
+          >
+            <MessageCircle className="w-4 h-4" />
+            Enviar por WhatsApp
+          </a>
+        </div>
+
+        <div className="px-4 pb-4 pt-1 bg-white print:hidden">
+          <button
+            onClick={onClose}
+            className="w-full py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold text-xs hover:bg-slate-100 transition-colors"
+          >
+            Cerrar Ventana
+          </button>
+        </div>
+
+      </div>
+    </div>
+  );
+};

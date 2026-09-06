@@ -1,0 +1,77 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: #f8fafc;
+  --foreground: #0f172a;
+}
+
+body {
+  color: var(--foreground);
+  background: var(--background);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Scrollbar estilizada */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* ========================================================= */
+/* ESTILOS DE IMPRESIÓN PARA TICKET TÉRMICO (DigitalPOS)     */
+/* ========================================================= */
+@media print {
+  /* Ocultar toda la interfaz de la aplicación web */
+  body * {
+    visibility: hidden;
+  }
+
+  /* Ocultar encabezados y pies de página automáticos del navegador */
+  @page {
+    margin: 0;
+    size: auto;
+  }
+
+  /* Solo hacer visible el área de impresión del ticket */
+  #ticket-impresion, #ticket-impresion * {
+    visibility: visible;
+  }
+
+  #ticket-impresion {
+    position: absolute;
+    left: 0;
+    top: 0;
+    margin: 0;
+    padding: 6px;
+    background: #ffffff;
+    color: #000000;
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 12px;
+    line-height: 1.25;
+  }
+
+  /* Ancho para rollo de 58mm */
+  .ticket-58mm {
+    width: 48mm !important;
+    max-width: 48mm !important;
+  }
+
+  /* Ancho para rollo de 80mm */
+  .ticket-80mm {
+    width: 72mm !important;
+    max-width: 72mm !important;
+  }
+}

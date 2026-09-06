@@ -1,0 +1,117 @@
+export interface Colegio {
+  id: string;
+  nombre: string;
+  contacto?: string | null;
+  activo: boolean;
+  created_at?: string;
+}
+
+export interface Categoria {
+  id: string;
+  nombre: string;
+  descripcion?: string | null;
+}
+
+export interface Variante {
+  id: string;
+  producto_id: string;
+  talla: string;
+  precio: number;
+  stock: number;
+  stock_minimo: number;
+  sku?: string | null;
+}
+
+export interface Producto {
+  id: string;
+  colegio_id: string;
+  categoria_id?: string | null;
+  nombre: string;
+  descripcion?: string | null;
+  activo: boolean;
+  created_at?: string;
+  colegios?: Colegio;
+  categorias?: Categoria;
+  variantes?: Variante[];
+}
+
+export interface SesionCaja {
+  id: string;
+  monto_apertura: number;
+  monto_cierre?: number | null;
+  monto_esperado?: number | null;
+  diferencia?: number | null;
+  observaciones?: string | null;
+  fecha_apertura: string;
+  fecha_cierre?: string | null;
+  estado: 'abierta' | 'cerrada';
+}
+
+export interface MovimientoCaja {
+  id: string;
+  sesion_id: string;
+  tipo: 'egreso' | 'ingreso';
+  concepto: string;
+  monto: number;
+  created_at: string;
+}
+
+export interface Venta {
+  id: string;
+  sesion_caja_id?: string | null;
+  cliente_nombre?: string | null;
+  cliente_telefono?: string | null;
+  metodo_pago: 'efectivo' | 'transferencia' | 'mixto';
+  total: number;
+  monto_recibido?: number | null;
+  cambio?: number | null;
+  created_at: string;
+  detalles?: DetalleVenta[];
+}
+
+export interface DetalleVenta {
+  id: string;
+  venta_id: string;
+  variante_id?: string | null;
+  nombre_producto: string;
+  talla: string;
+  cantidad: number;
+  precio_unitario: number;
+  subtotal: number;
+}
+
+export interface PedidoConfeccion {
+  id: string;
+  cliente_nombre: string;
+  cliente_telefono: string;
+  colegio_id?: string | null;
+  descripcion_prenda: string;
+  talla_o_medidas: string;
+  total: number;
+  saldo_pendiente: number;
+  fecha_entrega_estimada?: string | null;
+  estado: 'pendiente' | 'en_confeccion' | 'listo' | 'entregado';
+  notas?: string | null;
+  created_at: string;
+  colegios?: Colegio;
+  abonos?: Abono[];
+}
+
+export interface Abono {
+  id: string;
+  pedido_id: string;
+  sesion_caja_id?: string | null;
+  monto: number;
+  metodo_pago: 'efectivo' | 'transferencia';
+  created_at: string;
+}
+
+export interface ConfiguracionNegocio {
+  id: string;
+  nombre_negocio: string;
+  telefono_whatsapp: string;
+  direccion: string;
+  mensaje_ticket: string;
+  ancho_papel_mm: number; // 58 u 80
+  simbolo_moneda: string;
+}

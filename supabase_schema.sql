@@ -1,0 +1,193 @@
+-- ==========================================================
+-- SISTEMA CREACIONES PIPE - ESQUEMA DE BASE DE DATOS
+-- ==========================================================
+
+-- 1. Colegios / Instituciones Educativas
+CREATE TABLE IF NOT EXISTS colegios (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    nombre TEXT NOT NULL,
+    contacto TEXT,
+    activo BOOLEAN DEFAULT true,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 2. Categorías de prendas (Diario, Deporte, Gala, Accesorios)
+CREATE TABLE IF NOT EXISTS categorias (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    nombre TEXT NOT NULL,
+    descripcion TEXT
+);
+
+-- 3. Catálogo de Prendas / Productos base
+CREATE TABLE IF NOT EXISTS productos (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    colegio_id UUID REFERENCES colegios(id) ON DELETE CASCADE,
+    categoria_id UUID REFERENCES categorias(id) ON DELETE SET NULL,
+    nombre TEXT NOT NULL,
+    descripcion TEXT,
+    activo BOOLEAN DEFAULT true,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 4. Variantes de Talla, Precio y Stock
+CREATE TABLE IF NOT EXISTS variantes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    producto_id UUID REFERENCES productos(id) ON DELETE CASCADE,
+    talla TEXT NOT NULL,
+    precio NUMERIC(12, 2) NOT NULL,
+    stock INT NOT NULL DEFAULT 0,
+    stock_minimo INT DEFAULT 3,
+    sku TEXT,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 5. Control de Turnos / Sesiones de Caja
+CREATE TABLE IF NOT EXISTS sesiones_caja (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    monto_apertura NUMERIC(12, 2) NOT NULL,
+    monto_cierre NUMERIC(12, 2),
+    monto_esperado NUMERIC(12, 2),
+    diferencia NUMERIC(12, 2),
+    observaciones TEXT,
+    fecha_apertura TIMESTAMPTZ DEFAULT now(),
+    fecha_cierre TIMESTAMPTZ,
+    estado TEXT DEFAULT 'abierta' -- 'abierta', 'cerrada'
+);
+
+-- 6. Movimientos de Caja (Gastos menores o ingresos varios)
+CREATE TABLE IF NOT EXISTS movimientos_caja (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    sesion_id UUID REFERENCES sesiones_caja(id) ON DELETE CASCADE,
+    tipo TEXT NOT NULL, -- 'egreso', 'ingreso'
+    concepto TEXT NOT NULL,
+    monto NUMERIC(12, 2) NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 7. Ventas Directas (Punto de Venta / Mostrador)
+CREATE TABLE IF NOT EXISTS ventas (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    sesion_caja_id UUID REFERENCES sesiones_caja(id) ON DELETE SET NULL,
+    cliente_nombre TEXT,
+    cliente_telefono TEXT,
+    metodo_pago TEXT NOT NULL, -- 'efectivo', 'transferencia', 'mixto'
+    total NUMERIC(12, 2) NOT NULL,
+    monto_recibido NUMERIC(12, 2),
+    cambio NUMERIC(12, 2),
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS detalles_venta (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    venta_id UUID REFERENCES ventas(id) ON DELETE CASCADE,
+    variante_id UUID REFERENCES variantes(id) ON DELETE RESTRICT,
+    nombre_producto TEXT NOT NULL,
+    talla TEXT NOT NULL,
+    cantidad INT NOT NULL,
+    precio_unitario NUMERIC(12, 2) NOT NULL,
+    subtotal NUMERIC(12, 2) NOT NULL
+);
+
+-- 8. Pedidos de Confección por Encargo
+CREATE TABLE IF NOT EXISTS pedidos_confeccion (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    cliente_nombre TEXT NOT NULL,
+    cliente_telefono TEXT NOT NULL,
+    colegio_id UUID REFERENCES colegios(id) ON DELETE SET NULL,
+    descripcion_prenda TEXT NOT NULL,
+    talla_o_medidas TEXT NOT NULL,
+    total NUMERIC(12, 2) NOT NULL,
+    saldo_pendiente NUMERIC(12, 2) NOT NULL,
+    fecha_entrega_estimada DATE,
+    estado TEXT DEFAULT 'pendiente', -- 'pendiente', 'en_confeccion', 'listo', 'entregado'
+    notas TEXT,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 9. Abonos a Pedidos
+CREATE TABLE IF NOT EXISTS abonos (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    pedido_id UUID REFERENCES pedidos_confeccion(id) ON DELETE CASCADE,
+    sesion_caja_id UUID REFERENCES sesiones_caja(id) ON DELETE SET NULL,
+    monto NUMERIC(12, 2) NOT NULL,
+    metodo_pago TEXT NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- 10. Configuración del Negocio (Ticketera DigitalPOS, datos de recibo)
+CREATE TABLE IF NOT EXISTS configuracion_negocio (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    nombre_negocio TEXT DEFAULT 'Creaciones Pipe',
+    telefono_whatsapp TEXT DEFAULT '',
+    direccion TEXT DEFAULT '',
+    mensaje_ticket TEXT DEFAULT '¡Gracias por apoyar a la confección local!',
+    ancho_papel_mm INT DEFAULT 58, -- 58 u 80 para DigitalPOS
+    simbolo_moneda TEXT DEFAULT '$',
+    updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+-- Insertar configuración inicial
+INSERT INTO configuracion_negocio (nombre_negocio, mensaje_ticket, ancho_papel_mm)
+VALUES ('Creaciones Pipe', '¡Gracias por su compra! Uniformes escolares de calidad.', 58)
+ON CONFLICT DO NOTHING;
+
+-- Insertar Categorías Básicas
+INSERT INTO categorias (nombre, descripcion) VALUES
+('Diario', 'Uniformes de uso diario'),
+('Educación Física', 'Sudaderas, pantalonetas y camisetas deportivas'),
+('Gala', 'Uniformes de ceremonias y actos cívicos'),
+('Accesorios', 'Medias, corbatas, escudos, cinturones')
+ON CONFLICT DO NOTHING;
+
+-- Insertar Colegio y Productos de Demostración
+DO $$
+DECLARE
+    v_col_id UUID;
+    v_cat_diario UUID;
+    v_prod_id UUID;
+BEGIN
+    -- Crear colegio demo si no existe
+    INSERT INTO colegios (nombre, contacto) 
+    VALUES ('Colegio San José', 'Calle 10 # 5-20')
+    RETURNING id INTO v_col_id;
+
+    SELECT id INTO v_cat_diario FROM categorias WHERE nombre = 'Diario' LIMIT 1;
+
+    -- Crear producto demo
+    INSERT INTO productos (colegio_id, categoria_id, nombre, descripcion)
+    VALUES (v_col_id, v_cat_diario, 'Camisa Polo Blanca', 'Camisa polo con bordado de escudo')
+    RETURNING id INTO v_prod_id;
+
+    -- Variantes de tallas
+    INSERT INTO variantes (producto_id, talla, precio, stock, stock_minimo) VALUES
+    (v_prod_id, 'Talla 8', 32000, 5, 2),
+    (v_prod_id, 'Talla 10', 34000, 6, 2),
+    (v_prod_id, 'Talla 12', 36000, 4, 2),
+    (v_prod_id, 'Talla 14', 38000, 3, 2),
+    (v_prod_id, 'Talla 16', 40000, 2, 2);
+END $$;
+
+-- Habilitar permisos de lectura y escritura para la app
+ALTER TABLE colegios ENABLE ROW LEVEL SECURITY;
+ALTER TABLE categorias ENABLE ROW LEVEL SECURITY;
+ALTER TABLE productos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE variantes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sesiones_caja ENABLE ROW LEVEL SECURITY;
+ALTER TABLE movimientos_caja ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ventas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE detalles_venta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pedidos_confeccion ENABLE ROW LEVEL SECURITY;
+ALTER TABLE abonos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE configuracion_negocio ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Acceso total colegios" ON colegios FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total categorias" ON categorias FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total productos" ON productos FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total variantes" ON variantes FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total sesiones_caja" ON sesiones_caja FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total movimientos_caja" ON movimientos_caja FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total ventas" ON ventas FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total detalles_venta" ON detalles_venta FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total pedidos_confeccion" ON pedidos_confeccion FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total abonos" ON abonos FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total configuracion_negocio" ON configuracion_negocio FOR ALL USING (true) WITH CHECK (true);
