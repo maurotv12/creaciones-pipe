@@ -124,8 +124,12 @@ export const InventarioModule: React.FC = () => {
     }
   };
 
-  // Ajustar stock rápido (+1 o -1)
+  // Ajustar stock rápido (+1 o -1) - Solo Administrador
   const handleAjustarStock = async (varianteId: string, nuevoStock: number) => {
+    if (!isAdmin) {
+      alert('Acción restringida: Solo el Administrador puede modificar manualmente las cantidades de inventario.');
+      return;
+    }
     if (nuevoStock < 0) return;
     try {
       const { error } = await supabase
@@ -387,18 +391,18 @@ export const InventarioModule: React.FC = () => {
                   )}
                 </div>
 
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => {
-                      setSelectedProductoForTalla(prod);
-                      setNuevaTallaPrecio(prod.variantes?.[0]?.precio.toString() || '35000');
-                    }}
-                    className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 transition-colors"
-                    title="Agregar nueva talla a esta prenda"
-                  >
-                    <Plus className="w-4 h-4" />
-                  </button>
-                  {isAdmin && (
+                {isAdmin && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => {
+                        setSelectedProductoForTalla(prod);
+                        setNuevaTallaPrecio(prod.variantes?.[0]?.precio.toString() || '35000');
+                      }}
+                      className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 transition-colors"
+                      title="Agregar nueva talla a esta prenda"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
                     <button
                       onClick={() => handleEliminarProducto(prod.id)}
                       className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
@@ -406,8 +410,8 @@ export const InventarioModule: React.FC = () => {
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
 
               {/* Tabla de Tallas, Precios y Stock */}
@@ -418,7 +422,7 @@ export const InventarioModule: React.FC = () => {
                       <th className="py-2 px-3">Talla</th>
                       <th className="py-2 px-3">Precio</th>
                       <th className="py-2 px-3 text-center">Stock Actual</th>
-                      <th className="py-2 px-3 text-right">Ajuste Rápido</th>
+                      {isAdmin && <th className="py-2 px-3 text-right">Ajuste Manual</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -447,31 +451,33 @@ export const InventarioModule: React.FC = () => {
                                 {v.stock} disp.
                               </span>
                             </td>
-                            <td className="py-2 px-3 text-right">
-                              <div className="inline-flex items-center gap-1">
-                                <button
-                                  onClick={() => handleAjustarStock(v.id, v.stock - 1)}
-                                  className="w-6 h-6 rounded-md bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 flex items-center justify-center active:scale-90"
-                                  title="Restar 1"
-                                >
-                                  -
-                                </button>
-                                <button
-                                  onClick={() => handleAjustarStock(v.id, v.stock + 1)}
-                                  className="w-6 h-6 rounded-md bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 flex items-center justify-center active:scale-90"
-                                  title="Sumar 1"
-                                >
-                                  +
-                                </button>
-                              </div>
-                            </td>
+                            {isAdmin && (
+                              <td className="py-2 px-3 text-right">
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    onClick={() => handleAjustarStock(v.id, v.stock - 1)}
+                                    className="w-6 h-6 rounded-md bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 flex items-center justify-center active:scale-90"
+                                    title="Restar 1"
+                                  >
+                                    -
+                                  </button>
+                                  <button
+                                    onClick={() => handleAjustarStock(v.id, v.stock + 1)}
+                                    className="w-6 h-6 rounded-md bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 flex items-center justify-center active:scale-90"
+                                    title="Sumar 1"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </td>
+                            )}
                           </tr>
                         );
                       })
                     ) : (
                       <tr>
-                        <td colSpan={4} className="py-3 text-center text-slate-400 italic">
-                          Sin tallas configuradas. Haz clic en "+" para agregar.
+                        <td colSpan={isAdmin ? 4 : 3} className="py-3 text-center text-slate-400 italic">
+                          Sin tallas configuradas.
                         </td>
                       </tr>
                     )}
