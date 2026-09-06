@@ -90,13 +90,13 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
     if (data) setHistorialSesiones(data as SesionCaja[]);
   };
 
-  // Cálculos en Vivo de la Caja
+  // Cálculos en Vivo de la Caja (excluyendo ventas anuladas)
   const totalVentasEfectivo = ventasSesion
-    .filter((v) => v.metodo_pago === 'efectivo' || v.metodo_pago === 'mixto')
+    .filter((v) => v.estado !== 'anulada' && (v.metodo_pago === 'efectivo' || v.metodo_pago === 'mixto'))
     .reduce((acc, v) => acc + v.total, 0);
 
   const totalVentasTransferencia = ventasSesion
-    .filter((v) => v.metodo_pago === 'transferencia')
+    .filter((v) => v.estado !== 'anulada' && v.metodo_pago === 'transferencia')
     .reduce((acc, v) => acc + v.total, 0);
 
   const totalAbonosEfectivo = abonosSesion

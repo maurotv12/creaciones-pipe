@@ -12,6 +12,7 @@ import { ConfeccionModule } from '@/components/ConfeccionModule';
 import { CajaModule } from '@/components/CajaModule';
 import { ConfiguracionModule } from '@/components/ConfiguracionModule';
 import { AdminModule } from '@/components/AdminModule';
+import { VentasModule } from '@/components/VentasModule';
 import { PinLoginModal } from '@/components/PinLoginModal';
 
 function AppContent() {
@@ -95,6 +96,13 @@ function AppContent() {
             sesionActiva={sesionActiva}
             config={config}
             onOpenCajaTab={() => setCurrentTab('caja')}
+          />
+        )}
+
+        {currentTab === 'ventas' && (
+          <VentasModule
+            config={config}
+            onRefreshData={loadGlobalState}
           />
         )}
 

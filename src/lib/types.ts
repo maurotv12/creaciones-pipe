@@ -65,6 +65,10 @@ export interface Venta {
   total: number;
   monto_recibido?: number | null;
   cambio?: number | null;
+  estado?: 'completada' | 'anulada';
+  motivo_anulacion?: string | null;
+  anulada_at?: string | null;
+  anulada_por?: string | null;
   created_at: string;
   detalles?: DetalleVenta[];
 }

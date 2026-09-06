@@ -174,6 +174,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
           total: totalVenta,
           monto_recibido: metodoPago === 'efectivo' ? (numMontoRecibido || totalVenta) : totalVenta,
           cambio: cambio,
+          estado: 'completada',
         })
         .select()
         .single();

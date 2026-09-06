@@ -74,6 +74,10 @@ CREATE TABLE IF NOT EXISTS ventas (
     total NUMERIC(12, 2) NOT NULL,
     monto_recibido NUMERIC(12, 2),
     cambio NUMERIC(12, 2),
+    estado TEXT DEFAULT 'completada', -- 'completada', 'anulada'
+    motivo_anulacion TEXT,
+    anulada_at TIMESTAMPTZ,
+    anulada_por TEXT,
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
@@ -209,4 +213,10 @@ INSERT INTO usuarios (nombre, pin, rol) VALUES
 ('Administrador Pipe', '1234', 'admin'),
 ('Vendedor Mostrador', '0000', 'vendedor')
 ON CONFLICT DO NOTHING;
+
+-- 12. Actualización para Ventas Existentes (Migración de Validación y Anulación)
+ALTER TABLE ventas ADD COLUMN IF NOT EXISTS estado TEXT DEFAULT 'completada';
+ALTER TABLE ventas ADD COLUMN IF NOT EXISTS motivo_anulacion TEXT;
+ALTER TABLE ventas ADD COLUMN IF NOT EXISTS anulada_at TIMESTAMPTZ;
+ALTER TABLE ventas ADD COLUMN IF NOT EXISTS anulada_por TEXT;
 
