@@ -13,11 +13,14 @@ import {
   X,
   Layers,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Lock
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Colegio, Categoria, Producto, Variante } from '@/lib/types';
 import { formatCurrency } from '@/lib/formatters';
+import { useAuth } from '@/lib/authContext';
+import { PinLoginModal } from './PinLoginModal';
 
 export const InventarioModule: React.FC = () => {
   const [colegios, setColegios] = useState<Colegio[]>([]);
@@ -26,6 +29,10 @@ export const InventarioModule: React.FC = () => {
   const [selectedColegio, setSelectedColegio] = useState<string>('todos');
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
+
+  const { isAdmin } = useAuth();
+  const [showAdminPinModal, setShowAdminPinModal] = useState(false);
+  const [actionAfterPin, setActionAfterPin] = useState<'colegio' | 'prenda' | null>(null);
 
   // Modales
   const [showNuevoColegioModal, setShowNuevoColegioModal] = useState(false);
@@ -273,19 +280,35 @@ export const InventarioModule: React.FC = () => {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={() => setShowNuevoColegioModal(true)}
+            onClick={() => {
+              if (!isAdmin) {
+                setActionAfterPin('colegio');
+                setShowAdminPinModal(true);
+              } else {
+                setShowNuevoColegioModal(true);
+              }
+            }}
             className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors"
           >
             <School className="w-4 h-4 text-slate-500" />
             <span>+ Nuevo Colegio</span>
+            {!isAdmin && <Lock className="w-3 h-3 text-slate-400 ml-0.5" />}
           </button>
 
           <button
-            onClick={() => setShowNuevoProductoModal(true)}
+            onClick={() => {
+              if (!isAdmin) {
+                setActionAfterPin('prenda');
+                setShowAdminPinModal(true);
+              } else {
+                setShowNuevoProductoModal(true);
+              }
+            }}
             className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-500/20 transition-all active:scale-95"
           >
             <Plus className="w-4 h-4" />
             <span>+ Nueva Prenda</span>
+            {!isAdmin && <Lock className="w-3 h-3 text-blue-200 ml-0.5" />}
           </button>
         </div>
       </div>
@@ -375,13 +398,15 @@ export const InventarioModule: React.FC = () => {
                   >
                     <Plus className="w-4 h-4" />
                   </button>
-                  <button
-                    onClick={() => handleEliminarProducto(prod.id)}
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                    title="Eliminar prenda"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {isAdmin && (
+                    <button
+                      onClick={() => handleEliminarProducto(prod.id)}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                      title="Eliminar prenda"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -766,6 +791,27 @@ export const InventarioModule: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* MODAL PIN PARA AUTORIZACIÓN DE ADMINISTRADOR */}
+      <PinLoginModal
+        isOpen={showAdminPinModal}
+        onClose={() => {
+          setShowAdminPinModal(false);
+          setActionAfterPin(null);
+        }}
+        requiredRole="admin"
+        title="Autorización Requerida"
+        description="Ingresa el PIN de Administrador (1234) para realizar esta acción"
+        onSuccess={() => {
+          setShowAdminPinModal(false);
+          if (actionAfterPin === 'colegio') {
+            setShowNuevoColegioModal(true);
+          } else if (actionAfterPin === 'prenda') {
+            setShowNuevoProductoModal(true);
+          }
+          setActionAfterPin(null);
+        }}
+      />
 
     </div>
   );

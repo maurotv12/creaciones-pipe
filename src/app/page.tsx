@@ -3,14 +3,16 @@
 import React, { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
 import { SesionCaja, ConfiguracionNegocio } from '@/lib/types';
+import { AuthProvider } from '@/lib/authContext';
 import { Navbar } from '@/components/Navbar';
 import { POSModule } from '@/components/POSModule';
 import { InventarioModule } from '@/components/InventarioModule';
 import { ConfeccionModule } from '@/components/ConfeccionModule';
 import { CajaModule } from '@/components/CajaModule';
 import { ConfiguracionModule } from '@/components/ConfiguracionModule';
+import { AdminModule } from '@/components/AdminModule';
 
-export default function Home() {
+function AppContent() {
   const [currentTab, setCurrentTab] = useState<string>('pos');
   const [sesionActiva, setSesionActiva] = useState<SesionCaja | null>(null);
   const [config, setConfig] = useState<ConfiguracionNegocio | null>(null);
@@ -67,7 +69,7 @@ export default function Home() {
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col selection:bg-blue-600 selection:text-white">
-      {/* Barra de navegación superior y móvil */}
+      {/* Barra de navegación con roles y PIN */}
       <Navbar
         currentTab={currentTab}
         setCurrentTab={setCurrentTab}
@@ -99,6 +101,13 @@ export default function Home() {
           />
         )}
 
+        {currentTab === 'admin' && (
+          <AdminModule
+            config={config}
+            onRefreshData={loadGlobalState}
+          />
+        )}
+
         {currentTab === 'configuracion' && (
           <ConfiguracionModule
             config={config}
@@ -107,5 +116,13 @@ export default function Home() {
         )}
       </main>
     </div>
+  );
+}
+
+export default function Home() {
+  return (
+    <AuthProvider>
+      <AppContent />
+    </AuthProvider>
   );
 }

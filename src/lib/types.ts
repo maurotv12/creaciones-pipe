@@ -115,3 +115,13 @@ export interface ConfiguracionNegocio {
   ancho_papel_mm: number; // 58 u 80
   simbolo_moneda: string;
 }
+
+export interface Usuario {
+  id: string;
+  nombre: string;
+  pin: string;
+  rol: 'admin' | 'vendedor';
+  activo: boolean;
+  created_at?: string;
+}
+

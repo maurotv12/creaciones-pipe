@@ -191,3 +191,22 @@ CREATE POLICY "Acceso total detalles_venta" ON detalles_venta FOR ALL USING (tru
 CREATE POLICY "Acceso total pedidos_confeccion" ON pedidos_confeccion FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Acceso total abonos" ON abonos FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Acceso total configuracion_negocio" ON configuracion_negocio FOR ALL USING (true) WITH CHECK (true);
+
+-- 11. Usuarios y Roles (PIN de acceso rápido para Administrador y Vendedor)
+CREATE TABLE IF NOT EXISTS usuarios (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    nombre TEXT NOT NULL,
+    pin TEXT NOT NULL,
+    rol TEXT NOT NULL DEFAULT 'vendedor', -- 'admin' o 'vendedor'
+    activo BOOLEAN DEFAULT true,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+ALTER TABLE usuarios ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Acceso total usuarios" ON usuarios FOR ALL USING (true) WITH CHECK (true);
+
+INSERT INTO usuarios (nombre, pin, rol) VALUES
+('Administrador Pipe', '1234', 'admin'),
+('Vendedor Mostrador', '0000', 'vendedor')
+ON CONFLICT DO NOTHING;
+
