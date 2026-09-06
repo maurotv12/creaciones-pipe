@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { ShieldCheck, User, Delete, X, Lock } from 'lucide-react';
+import { ShieldCheck, User, Delete, X, Lock, ShieldAlert } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
 import { Usuario } from '@/lib/types';
 
@@ -23,28 +23,28 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
   description = 'Ingresa tu PIN de 4 dígitos para continuar',
 }) => {
   const { usuarios, loginWithPin } = useAuth();
-  
-  // Filtrar usuarios si se requiere un rol específico (ej: solo admin)
+
+  // Filtrar estrictamente según el rol requerido
   const availableUsers = requiredRole
     ? usuarios.filter((u) => u.rol === requiredRole)
     : usuarios;
 
-  const [selectedUser, setSelectedUser] = useState<Usuario | null>(
-    availableUsers[0] || null
-  );
+  const [selectedUser, setSelectedUser] = useState<Usuario | null>(null);
   const [pin, setPin] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
+  // Reiniciar estado cada vez que se abre el modal o cambia el rol requerido
   useEffect(() => {
-    if (availableUsers.length > 0 && !selectedUser) {
-      setSelectedUser(availableUsers[0]);
-    }
-  }, [availableUsers, selectedUser]);
+    if (isOpen) {
+      setPin('');
+      setErrorMsg('');
+      const users = requiredRole
+        ? usuarios.filter((u) => u.rol === requiredRole)
+        : usuarios;
 
-  useEffect(() => {
-    setPin('');
-    setErrorMsg('');
-  }, [isOpen, selectedUser]);
+      setSelectedUser(users[0] || null);
+    }
+  }, [isOpen, requiredRole, usuarios]);
 
   if (!isOpen) return null;
 
@@ -70,7 +70,18 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
   };
 
   const verifyPin = async (inputPin: string) => {
-    if (!selectedUser) return;
+    if (!selectedUser) {
+      setErrorMsg('No hay un usuario seleccionado');
+      return;
+    }
+
+    // Validación estricta de seguridad de rol
+    if (requiredRole && selectedUser.rol !== requiredRole) {
+      setErrorMsg(`Este módulo requiere un usuario con rol ${requiredRole.toUpperCase()}`);
+      setPin('');
+      return;
+    }
+
     const res = await loginWithPin(inputPin, selectedUser.id);
     if (res.success) {
       setPin('');
@@ -85,46 +96,76 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="bg-white rounded-3xl shadow-2xl max-w-xs w-full p-6 border border-slate-200 text-center animate-in fade-in zoom-in-95 duration-200">
+      <div className="bg-white rounded-3xl shadow-2xl max-w-xs w-full p-6 border border-slate-200 text-center animate-in fade-in zoom-in-95 duration-200 relative">
         
-        {/* Cabecera */}
-        <div className="flex justify-between items-center mb-3">
-          <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto shadow-inner">
-            <Lock className="w-5 h-5" />
-          </div>
-          <button
-            onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 p-1 rounded-lg absolute right-4 top-4"
-          >
-            <X className="w-5 h-5" />
-          </button>
+        {/* Botón Cerrar */}
+        <button
+          onClick={onClose}
+          className="text-slate-400 hover:text-slate-600 p-1.5 rounded-lg absolute right-4 top-4 transition-colors"
+        >
+          <X className="w-5 h-5" />
+        </button>
+
+        {/* Icono Cabecera */}
+        <div className={`w-12 h-12 rounded-2xl mx-auto flex items-center justify-center mb-3 shadow-inner ${
+          requiredRole === 'admin'
+            ? 'bg-blue-50 text-blue-600 border border-blue-100'
+            : 'bg-slate-100 text-slate-700'
+        }`}>
+          {requiredRole === 'admin' ? (
+            <ShieldCheck className="w-6 h-6" />
+          ) : (
+            <Lock className="w-6 h-6" />
+          )}
         </div>
 
         <h3 className="text-base font-bold text-slate-900">{title}</h3>
-        <p className="text-xs text-slate-500 mt-0.5">{description}</p>
+        <p className="text-xs text-slate-500 mt-1">{description}</p>
 
-        {/* Selector de Usuario */}
-        {availableUsers.length > 1 && (
-          <div className="my-3">
+        {/* Selector de Usuario o Indicador Fijo */}
+        <div className="my-4">
+          {requiredRole === 'admin' ? (
+            /* Si se requiere admin, mostrar tarjeta clara del admin sin opción de elegir vendedor */
+            <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-2xl flex items-center justify-center gap-2.5 text-blue-950">
+              <ShieldCheck className="w-4 h-4 text-blue-600" />
+              <div className="text-left">
+                <p className="text-xs font-bold leading-tight">
+                  {selectedUser?.nombre || 'Administrador Pipe'}
+                </p>
+                <span className="text-[10px] uppercase font-bold text-blue-600 tracking-wider">
+                  Rol Requerido: Administrador
+                </span>
+              </div>
+            </div>
+          ) : availableUsers.length > 1 ? (
+            /* Si es cambio de usuario general, permitir elegir entre todos */
             <select
               value={selectedUser?.id || ''}
               onChange={(e) => {
                 const u = availableUsers.find((x) => x.id === e.target.value);
-                if (u) setSelectedUser(u);
+                if (u) {
+                  setSelectedUser(u);
+                  setPin('');
+                  setErrorMsg('');
+                }
               }}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:ring-2 focus:ring-blue-500"
+              className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:ring-2 focus:ring-blue-500"
             >
               {availableUsers.map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.nombre} ({u.rol.toUpperCase()})
+                  {u.nombre} — ({u.rol.toUpperCase()})
                 </option>
               ))}
             </select>
-          </div>
-        )}
+          ) : (
+            <div className="p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-xs font-bold text-slate-700">
+              {selectedUser?.nombre}
+            </div>
+          )}
+        </div>
 
         {/* Indicadores de PIN (4 Puntos) */}
-        <div className="flex justify-center gap-3 my-4">
+        <div className="flex justify-center gap-3 my-3">
           {[0, 1, 2, 3].map((idx) => (
             <div
               key={idx}
@@ -139,7 +180,7 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
 
         {/* Mensaje de Error */}
         {errorMsg && (
-          <p className="text-xs font-bold text-rose-600 mb-2 animate-bounce">
+          <p className="text-xs font-bold text-rose-600 mb-2 py-1 px-2 bg-rose-50 rounded-lg border border-rose-100">
             {errorMsg}
           </p>
         )}
@@ -183,7 +224,9 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
         </div>
 
         <p className="text-[10px] text-slate-400 mt-4">
-          PIN por defecto: Admin <strong className="text-slate-600">1234</strong> • Vendedor <strong className="text-slate-600">0000</strong>
+          {requiredRole === 'admin'
+            ? 'PIN Administrador por defecto: 1234'
+            : 'Admin: 1234 • Vendedor: 0000'}
         </p>
 
       </div>

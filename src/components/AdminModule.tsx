@@ -21,7 +21,8 @@ import {
   Eye,
   CreditCard,
   Building,
-  Save
+  Save,
+  ShieldAlert
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -44,7 +45,7 @@ interface AdminModuleProps {
 }
 
 export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData }) => {
-  const { usuarios, reloadUsuarios } = useAuth();
+  const { usuarios, reloadUsuarios, isAdmin } = useAuth();
   const [activeSubTab, setActiveSubTab] = useState<'colegios' | 'categorias' | 'precios' | 'reportes' | 'usuarios'>('reportes');
 
   // Estados de datos
@@ -327,6 +328,20 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   const totalCarteraPorCobrar = pedidos
     .filter((p) => p.estado !== 'entregado' && p.saldo_pendiente > 0)
     .reduce((acc, p) => acc + p.saldo_pendiente, 0);
+
+  if (!isAdmin) {
+    return (
+      <div className="max-w-md mx-auto my-16 p-8 bg-white rounded-3xl border border-rose-200 shadow-sm text-center space-y-4">
+        <div className="w-16 h-16 rounded-3xl bg-rose-50 text-rose-600 mx-auto flex items-center justify-center shadow-inner">
+          <ShieldAlert className="w-8 h-8" />
+        </div>
+        <h3 className="text-lg font-bold text-slate-900">Acceso Restringido</h3>
+        <p className="text-xs text-slate-500">
+          Este módulo solo puede ser visualizado y modificado por el Administrador.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-8 space-y-6">
