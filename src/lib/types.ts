@@ -71,6 +71,7 @@ export interface Venta {
   anulada_por?: string | null;
   created_at: string;
   detalles?: DetalleVenta[];
+  detalles_venta?: DetalleVenta[];
 }
 
 export interface DetalleVenta {

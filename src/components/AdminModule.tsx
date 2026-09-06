@@ -31,6 +31,7 @@ import {
   Producto,
   Variante,
   Venta,
+  DetalleVenta,
   PedidoConfeccion,
   Usuario,
   ConfiguracionNegocio
@@ -104,7 +105,17 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       if (colRes.data) setColegios(colRes.data);
       if (catRes.data) setCategorias(catRes.data);
       if (prodRes.data) setProductos(prodRes.data as Producto[]);
-      if (venRes.data) setVentas(venRes.data as Venta[]);
+      if (venRes.data) {
+        const normalized = (venRes.data as any[]).map((v) => {
+          const items: DetalleVenta[] = v.detalles_venta || v.detalles || [];
+          return {
+            ...v,
+            detalles: items,
+            detalles_venta: items,
+          };
+        });
+        setVentas(normalized);
+      }
       if (pedRes.data) setPedidos(pedRes.data as PedidoConfeccion[]);
     } catch (err) {
       console.error('Error cargando datos de administración:', err);
@@ -460,55 +471,98 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                   <tr>
                     <th className="py-2.5 px-3">Fecha y Hora</th>
                     <th className="py-2.5 px-3">Cliente</th>
+                    <th className="py-2.5 px-3">Prendas Vendidas</th>
                     <th className="py-2.5 px-3">Método</th>
                     <th className="py-2.5 px-3">Total</th>
                     <th className="py-2.5 px-3 text-right">Reimprimir</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {ventas.map((v) => (
-                    <tr key={v.id} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-2.5 px-3 font-medium text-slate-800">
-                        {formatDateTime(v.created_at)}
-                      </td>
-                      <td className="py-2.5 px-3">
-                        {v.cliente_nombre || <span className="text-slate-400 italic">Consumidor Final</span>}
-                      </td>
-                      <td className="py-2.5 px-3 uppercase font-semibold text-slate-600">
-                        {v.metodo_pago}
-                      </td>
-                      <td className="py-2.5 px-3 font-bold text-slate-900">
-                        {formatCurrency(v.total)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right">
-                        <button
-                          onClick={() => {
-                            setTicketParaReimprimir({
-                              tipo: 'venta',
-                              fecha: v.created_at,
-                              clienteNombre: v.cliente_nombre || undefined,
-                              clienteTelefono: v.cliente_telefono || undefined,
-                              metodoPago: v.metodo_pago,
-                              total: v.total,
-                              montoRecibido: v.monto_recibido || v.total,
-                              cambio: v.cambio || 0,
-                              items: v.detalles?.map((d) => ({
-                                nombre: d.nombre_producto,
-                                talla: d.talla,
-                                cantidad: d.cantidad,
-                                precioUnitario: d.precio_unitario,
-                                subtotal: d.subtotal,
-                              })),
-                            });
-                          }}
-                          className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                          title="Reimprimir en DigitalPOS"
-                        >
-                          <Printer className="w-4 h-4" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {ventas.map((v) => {
+                    const items = v.detalles || v.detalles_venta || [];
+                    const totalPrendas = items.reduce((s, i) => s + i.cantidad, 0);
+
+                    return (
+                      <tr key={v.id} className="hover:bg-slate-50 transition-colors">
+                        <td className="py-2.5 px-3 font-medium text-slate-800 whitespace-nowrap">
+                          {formatDateTime(v.created_at)}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-semibold text-slate-800">
+                            {v.cliente_nombre || <span className="text-slate-400 italic">Consumidor Final</span>}
+                          </div>
+                          {v.cliente_telefono && (
+                            <span className="text-[10px] text-slate-500">{v.cliente_telefono}</span>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3">
+                          {items.length === 0 ? (
+                            <span className="text-slate-400 italic text-[11px]">Venta general</span>
+                          ) : (
+                            <div className="space-y-0.5 max-w-[220px]">
+                              <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 mb-0.5">
+                                {totalPrendas} {totalPrendas === 1 ? 'prenda' : 'prendas'}
+                              </span>
+                              {items.slice(0, 2).map((d, idx) => (
+                                <div key={idx} className="text-[11px] text-slate-700 truncate" title={`${d.cantidad}x ${d.nombre_producto} (${d.talla})`}>
+                                  <span className="font-bold text-slate-900">{d.cantidad}x</span> {d.nombre_producto}{' '}
+                                  <span className="text-[10px] font-bold text-blue-600 bg-slate-100 px-1 py-0.2 rounded">
+                                    {d.talla}
+                                  </span>
+                                </div>
+                              ))}
+                              {items.length > 2 && (
+                                <span className="text-[10px] text-slate-400 font-medium">
+                                  +{items.length - 2} más...
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 uppercase font-semibold text-slate-600">
+                          {v.metodo_pago}
+                        </td>
+                        <td className="py-2.5 px-3 font-bold text-slate-900">
+                          {formatCurrency(v.total)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          <button
+                            onClick={() => {
+                              setTicketParaReimprimir({
+                                tipo: 'venta',
+                                fecha: v.created_at,
+                                clienteNombre: v.cliente_nombre || undefined,
+                                clienteTelefono: v.cliente_telefono || undefined,
+                                metodoPago: v.metodo_pago,
+                                total: v.total,
+                                montoRecibido: v.monto_recibido || v.total,
+                                cambio: v.cambio || 0,
+                                items: items.length > 0
+                                  ? items.map((d) => ({
+                                      nombre: d.nombre_producto,
+                                      talla: d.talla,
+                                      cantidad: d.cantidad,
+                                      precioUnitario: d.precio_unitario,
+                                      subtotal: d.subtotal,
+                                    }))
+                                  : [{
+                                      nombre: 'Venta de Mostrador',
+                                      talla: 'General',
+                                      cantidad: 1,
+                                      precioUnitario: v.total,
+                                      subtotal: v.total,
+                                    }],
+                              });
+                            }}
+                            className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
+                            title="Reimprimir en DigitalPOS"
+                          >
+                            <Printer className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

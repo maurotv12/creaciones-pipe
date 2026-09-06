@@ -72,7 +72,17 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
         .order('created_at', { ascending: false });
 
       if (error) throw error;
-      if (data) setVentas(data as Venta[]);
+      if (data) {
+        const normalized: Venta[] = (data as any[]).map((v) => {
+          const items: DetalleVenta[] = v.detalles_venta || v.detalles || [];
+          return {
+            ...v,
+            detalles: items,
+            detalles_venta: items,
+          };
+        });
+        setVentas(normalized);
+      }
     } catch (err) {
       console.error('Error cargando ventas:', err);
     } finally {
@@ -134,10 +144,11 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
 
     // Búsqueda libre
     const query = searchQuery.toLowerCase();
+    const items = v.detalles || v.detalles_venta || [];
     const matchesSearch =
       (v.cliente_nombre && v.cliente_nombre.toLowerCase().includes(query)) ||
       (v.cliente_telefono && v.cliente_telefono.includes(query)) ||
-      (v.detalles?.some((d) => d.nombre_producto.toLowerCase().includes(query))) ||
+      (items.some((d) => d.nombre_producto.toLowerCase().includes(query) || d.talla.toLowerCase().includes(query))) ||
       v.id.toLowerCase().includes(query);
 
     return matchesFecha && matchesMetodo && matchesEstado && matchesSearch;
@@ -225,6 +236,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
 
   // Preparar ticket para imprimir
   const handlePrepararTicket = (v: Venta) => {
+    const items = v.detalles || v.detalles_venta || [];
     setTicketParaImprimir({
       tipo: 'venta',
       fecha: v.created_at,
@@ -234,13 +246,21 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
       total: v.total,
       montoRecibido: v.monto_recibido || v.total,
       cambio: v.cambio || 0,
-      items: v.detalles?.map((d) => ({
-        nombre: d.nombre_producto,
-        talla: d.talla,
-        cantidad: d.cantidad,
-        precioUnitario: d.precio_unitario,
-        subtotal: d.subtotal,
-      })),
+      items: items.length > 0
+        ? items.map((d) => ({
+            nombre: d.nombre_producto,
+            talla: d.talla,
+            cantidad: d.cantidad,
+            precioUnitario: d.precio_unitario,
+            subtotal: d.subtotal,
+          }))
+        : [{
+            nombre: 'Venta de Mostrador',
+            talla: 'General',
+            cantidad: 1,
+            precioUnitario: v.total,
+            subtotal: v.total,
+          }],
     });
   };
 
@@ -430,6 +450,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                 <tr>
                   <th className="py-3 px-4">Fecha y Hora</th>
                   <th className="py-3 px-4">Cliente</th>
+                  <th className="py-3 px-4">Prendas Vendidas</th>
                   <th className="py-3 px-4">Método</th>
                   <th className="py-3 px-4">Total</th>
                   <th className="py-3 px-4">Estado</th>
@@ -439,6 +460,9 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
               <tbody className="divide-y divide-slate-100">
                 {filteredVentas.map((v) => {
                   const esAnulada = v.estado === 'anulada';
+                  const items = v.detalles || v.detalles_venta || [];
+                  const totalPrendas = items.reduce((s, i) => s + i.cantidad, 0);
+
                   return (
                     <tr
                       key={v.id}
@@ -456,6 +480,42 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                         </div>
                         {v.cliente_telefono && (
                           <span className="text-[10px] text-slate-500">{v.cliente_telefono}</span>
+                        )}
+                        {/* Resumen rápido para móviles */}
+                        {items.length > 0 && (
+                          <div className="md:hidden mt-1 text-[11px] text-slate-600 bg-slate-100/80 p-1.5 rounded-lg">
+                            <span className="font-bold text-blue-700">👗 {totalPrendas} prendas: </span>
+                            <span>{items.map((i) => `${i.cantidad}x ${i.nombre_producto} (${i.talla})`).join(', ')}</span>
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Columna de Prendas Vendidas en pantalla de escritorio */}
+                      <td className="py-3 px-4">
+                        {items.length === 0 ? (
+                          <span className="text-slate-400 italic text-[11px]">Venta general</span>
+                        ) : (
+                          <div className="space-y-1 max-w-xs">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
+                              {totalPrendas} {totalPrendas === 1 ? 'prenda' : 'prendas'}
+                            </span>
+                            <div className="space-y-0.5">
+                              {items.slice(0, 3).map((d, i) => (
+                                <div key={i} className="text-[11px] text-slate-700 flex items-center gap-1 truncate" title={`${d.cantidad}x ${d.nombre_producto} (Talla ${d.talla})`}>
+                                  <span className="font-bold text-slate-900">{d.cantidad}x</span>
+                                  <span className="truncate max-w-[180px]">{d.nombre_producto}</span>
+                                  <span className="text-[10px] font-bold text-blue-700 bg-slate-100 px-1 py-0.2 rounded border border-slate-200 flex-shrink-0">
+                                    {d.talla}
+                                  </span>
+                                </div>
+                              ))}
+                              {items.length > 3 && (
+                                <span className="text-[10px] font-medium text-slate-400">
+                                  +{items.length - 3} prenda(s) más...
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         )}
                       </td>
 
@@ -575,20 +635,59 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
 
             {/* Artículos Vendidos */}
             <div>
-              <h4 className="text-xs font-bold text-slate-800 uppercase mb-2">Prendas Vendidas:</h4>
-              <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden max-h-48 overflow-y-auto">
-                {selectedVentaForDetail.detalles?.map((d, i) => (
-                  <div key={i} className="p-2.5 flex items-center justify-between text-xs bg-white">
-                    <div>
-                      <p className="font-bold text-slate-900">{d.nombre_producto}</p>
-                      <p className="text-[11px] text-slate-500">
-                        {d.cantidad} unid. x {formatCurrency(d.precio_unitario)} • Talla: <span className="font-bold text-blue-600">{d.talla}</span>
+              <div className="flex items-center justify-between mb-2">
+                <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                  Prendas Vendidas
+                </h4>
+                {(() => {
+                  const items = selectedVentaForDetail.detalles || selectedVentaForDetail.detalles_venta || [];
+                  const totalPrendas = items.reduce((s, i) => s + i.cantidad, 0);
+                  return totalPrendas > 0 ? (
+                    <span className="text-[10px] font-bold px-2 py-0.5 bg-blue-100 text-blue-800 rounded-full">
+                      {totalPrendas} {totalPrendas === 1 ? 'prenda' : 'prendas'}
+                    </span>
+                  ) : null;
+                })()}
+              </div>
+
+              {(() => {
+                const items = selectedVentaForDetail.detalles || selectedVentaForDetail.detalles_venta || [];
+                if (items.length === 0) {
+                  return (
+                    <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl text-center">
+                      <p className="text-xs text-slate-600 font-medium">
+                        No hay prendas desglosadas para esta venta.
+                      </p>
+                      <p className="text-[10px] text-slate-400 mt-1">
+                        Se registró como venta de mostrador por valor total de {formatCurrency(selectedVentaForDetail.total)}.
                       </p>
                     </div>
-                    <span className="font-black text-slate-900">{formatCurrency(d.subtotal)}</span>
+                  );
+                }
+
+                return (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden max-h-56 overflow-y-auto">
+                    {items.map((d, i) => (
+                      <div key={i} className="p-3 flex items-center justify-between text-xs bg-white hover:bg-slate-50 transition-colors">
+                        <div className="space-y-0.5">
+                          <p className="font-bold text-slate-900">{d.nombre_producto}</p>
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                            <span className="font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded text-[10px] border border-blue-200">
+                              Talla: {d.talla}
+                            </span>
+                            <span>
+                              {d.cantidad} {d.cantidad === 1 ? 'unid.' : 'unids.'} × {formatCurrency(d.precio_unitario)}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="font-black text-slate-900 text-sm">
+                          {formatCurrency(d.subtotal)}
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                );
+              })()}
             </div>
 
             {/* Total */}
@@ -600,17 +699,33 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
             </div>
 
             {/* Acciones */}
-            <div className="flex gap-2 pt-2">
+            <div className="flex gap-2 pt-2 flex-wrap">
               <button
                 onClick={() => {
                   handlePrepararTicket(selectedVentaForDetail);
                   setSelectedVentaForDetail(null);
                 }}
-                className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20 flex items-center justify-center gap-1.5"
+                className="flex-1 min-w-[130px] py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20 flex items-center justify-center gap-1.5"
               >
                 <Printer className="w-4 h-4" />
                 <span>Reimprimir Ticket</span>
               </button>
+
+              {selectedVentaForDetail.cliente_telefono && (
+                <a
+                  href={`https://wa.me/57${selectedVentaForDetail.cliente_telefono.replace(/\D/g, '')}?text=${encodeURIComponent(
+                    `¡Hola ${selectedVentaForDetail.cliente_nombre || ''}! Te enviamos el comprobante de tu compra en *${config?.nombre_negocio || 'Creaciones Pipe'}* por valor de ${formatCurrency(selectedVentaForDetail.total)}.\n` +
+                    `Prendas:\n${(selectedVentaForDetail.detalles || selectedVentaForDetail.detalles_venta || []).map((d) => `• ${d.cantidad}x ${d.nombre_producto} (Talla ${d.talla}) - ${formatCurrency(d.subtotal)}`).join('\n')}\n\n¡Gracias por tu compra!`
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-500/20 flex items-center justify-center gap-1.5"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>WhatsApp</span>
+                </a>
+              )}
+
               <button
                 onClick={() => setSelectedVentaForDetail(null)}
                 className="py-2.5 px-4 border border-slate-300 text-slate-700 rounded-xl text-xs font-bold hover:bg-slate-100"

@@ -164,20 +164,30 @@ export const POSModule: React.FC<POSModuleProps> = ({
     setProcessingVenta(true);
     try {
       // 1. Crear registro de venta
-      const { data: ventaData, error: ventaError } = await supabase
+      const ventaPayload: any = {
+        sesion_caja_id: sesionActiva ? sesionActiva.id : null,
+        cliente_nombre: clienteNombre.trim() || null,
+        cliente_telefono: clienteTelefono.trim() || null,
+        metodo_pago: metodoPago,
+        total: totalVenta,
+        monto_recibido: metodoPago === 'efectivo' ? (numMontoRecibido || totalVenta) : totalVenta,
+        cambio: cambio,
+        estado: 'completada',
+      };
+
+      let { data: ventaData, error: ventaError } = await supabase
         .from('ventas')
-        .insert({
-          sesion_caja_id: sesionActiva ? sesionActiva.id : null,
-          cliente_nombre: clienteNombre.trim() || null,
-          cliente_telefono: clienteTelefono.trim() || null,
-          metodo_pago: metodoPago,
-          total: totalVenta,
-          monto_recibido: metodoPago === 'efectivo' ? (numMontoRecibido || totalVenta) : totalVenta,
-          cambio: cambio,
-          estado: 'completada',
-        })
+        .insert(ventaPayload)
         .select()
         .single();
+
+      // Si falla porque no existe aún la columna 'estado' en Supabase, reintentar sin ella
+      if (ventaError && (ventaError.message?.includes('estado') || ventaError.code === 'PGRST204')) {
+        delete ventaPayload.estado;
+        const retry = await supabase.from('ventas').insert(ventaPayload).select().single();
+        ventaData = retry.data;
+        ventaError = retry.error;
+      }
 
       if (ventaError) throw ventaError;
 
