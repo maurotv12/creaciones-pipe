@@ -22,6 +22,7 @@ function AppContent() {
   const [config, setConfig] = useState<ConfiguracionNegocio | null>(null);
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [showAdminPinModal, setShowAdminPinModal] = useState(false);
+  const [dbOffline, setDbOffline] = useState(false);
 
   useEffect(() => {
     loadGlobalState();
@@ -36,14 +37,19 @@ function AppContent() {
 
   const loadGlobalState = async () => {
     try {
+      setDbOffline(false);
       // 1. Cargar turno de caja activo si existe
-      const { data: sesionData } = await supabase
+      const { data: sesionData, error: sesionError } = await supabase
         .from('sesiones_caja')
         .select('*')
         .eq('estado', 'abierta')
         .order('fecha_apertura', { ascending: false })
         .limit(1)
         .maybeSingle();
+
+      if (sesionError && (sesionError.message?.includes('Failed to fetch') || sesionError.message?.includes('fetch failed'))) {
+        setDbOffline(true);
+      }
 
       if (sesionData) {
         setSesionActiva(sesionData as SesionCaja);
@@ -61,8 +67,11 @@ function AppContent() {
       if (configData) {
         setConfig(configData as ConfiguracionNegocio);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error al cargar estado global:', err);
+      if (err?.message?.includes('Failed to fetch') || err?.message?.includes('fetch failed')) {
+        setDbOffline(true);
+      }
     } finally {
       setLoadingInitial(false);
     }
@@ -88,6 +97,38 @@ function AppContent() {
         sesionActiva={sesionActiva}
         config={config}
       />
+
+      {/* Aviso si la base de datos de Supabase está pausada o sin conexión */}
+      {dbOffline && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-3">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="text-xs text-amber-900 space-y-0.5">
+              <p className="font-bold text-sm flex items-center gap-1.5 text-amber-800">
+                <span>⚠️ Base de datos en pausa o sin conexión (Failed to fetch)</span>
+              </p>
+              <p>
+                En el plan gratuito de Supabase, la base de datos se <strong>pausa automáticamente tras 7 días sin uso</strong>. Entra a tu panel de Supabase y haz clic en <strong>&quot;Restore project&quot;</strong> (toma ~1 minuto en encender).
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-shrink-0">
+              <a
+                href="https://supabase.com/dashboard/project/pakaxnqxmxjxxywtetkz"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-xl shadow-sm transition-colors"
+              >
+                Abrir Supabase ↗
+              </a>
+              <button
+                onClick={() => window.location.reload()}
+                className="px-3 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs rounded-xl transition-colors"
+              >
+                🔄 Reintentar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Contenido de la pestaña activa */}
       <main className="flex-1">

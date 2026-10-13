@@ -156,7 +156,19 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       setColegioContacto('');
       loadAllAdminData();
     } catch (err: any) {
-      alert('Error guardando colegio: ' + err.message);
+      if (err?.message?.includes('Failed to fetch') || err?.message?.includes('fetch failed')) {
+        alert(
+          '⚠️ No se pudo conectar con la base de datos de Supabase (Failed to fetch).\n\n' +
+          '¿Por qué ocurre esto?\n' +
+          'En el plan gratuito de Supabase, el proyecto se pausa automáticamente después de 7 días sin actividad.\n\n' +
+          'Cómo solucionarlo en 1 minuto:\n' +
+          '1. Entra a https://supabase.com/dashboard/project/pakaxnqxmxjxxywtetkz\n' +
+          '2. Haz clic en el botón "Restore project" (Restaurar proyecto).\n' +
+          '3. Espera ~1 minuto a que prenda y vuelve a intentarlo.'
+        );
+      } else {
+        alert('Error guardando colegio: ' + err.message);
+      }
     }
   };
 
