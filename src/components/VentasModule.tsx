@@ -252,6 +252,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
             talla: d.talla,
             cantidad: d.cantidad,
             precioUnitario: d.precio_unitario,
+            descuento: d.descuento || 0,
             subtotal: d.subtotal,
           }))
         : [{
@@ -501,12 +502,17 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                             </span>
                             <div className="space-y-0.5">
                               {items.slice(0, 3).map((d, i) => (
-                                <div key={i} className="text-[11px] text-slate-700 flex items-center gap-1 truncate" title={`${d.cantidad}x ${d.nombre_producto} (Talla ${d.talla})`}>
+                                <div key={i} className="text-[11px] text-slate-700 flex items-center gap-1 truncate" title={`${d.cantidad}x ${d.nombre_producto} (Talla ${d.talla})${d.descuento ? ` [Desc: -$${d.descuento}]` : ''}`}>
                                   <span className="font-bold text-slate-900">{d.cantidad}x</span>
                                   <span className="truncate max-w-[180px]">{d.nombre_producto}</span>
                                   <span className="text-[10px] font-bold text-blue-700 bg-slate-100 px-1 py-0.2 rounded border border-slate-200 flex-shrink-0">
                                     {d.talla}
                                   </span>
+                                  {d.descuento && d.descuento > 0 ? (
+                                    <span className="text-[9px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 rounded flex-shrink-0">
+                                      Desc
+                                    </span>
+                                  ) : null}
                                 </div>
                               ))}
                               {items.length > 3 && (
@@ -678,11 +684,23 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                             <span>
                               {d.cantidad} {d.cantidad === 1 ? 'unid.' : 'unids.'} × {formatCurrency(d.precio_unitario)}
                             </span>
+                            {d.descuento && d.descuento > 0 ? (
+                              <span className="font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded text-[10px]">
+                                Desc: -{formatCurrency(d.descuento)} c/u
+                              </span>
+                            ) : null}
                           </div>
                         </div>
-                        <span className="font-black text-slate-900 text-sm">
-                          {formatCurrency(d.subtotal)}
-                        </span>
+                        <div className="text-right">
+                          <span className="font-black text-slate-900 text-sm block">
+                            {formatCurrency(d.subtotal)}
+                          </span>
+                          {d.descuento && d.descuento > 0 ? (
+                            <span className="text-[10px] text-slate-400 line-through">
+                              {formatCurrency(d.precio_unitario * d.cantidad)}
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -691,11 +709,34 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
             </div>
 
             {/* Total */}
-            <div className="pt-2 border-t border-slate-200 flex justify-between items-baseline">
-              <span className="text-xs font-bold text-slate-600 uppercase">Total Pagado:</span>
-              <span className="text-2xl font-black text-slate-900">
-                {formatCurrency(selectedVentaForDetail.total)}
-              </span>
+            <div className="pt-2 border-t border-slate-200 space-y-1">
+              {(() => {
+                const totalDescuentosModal = (selectedVentaForDetail.detalles || selectedVentaForDetail.detalles_venta || []).reduce(
+                  (sum, d) => sum + (d.descuento || 0) * d.cantidad,
+                  0
+                );
+                if (totalDescuentosModal > 0) {
+                  return (
+                    <>
+                      <div className="flex justify-between text-xs text-slate-500">
+                        <span>Subtotal sin descuento:</span>
+                        <span>{formatCurrency(selectedVentaForDetail.total + totalDescuentosModal)}</span>
+                      </div>
+                      <div className="flex justify-between text-xs font-semibold text-emerald-600">
+                        <span>Descuento total aplicado:</span>
+                        <span>-{formatCurrency(totalDescuentosModal)}</span>
+                      </div>
+                    </>
+                  );
+                }
+                return null;
+              })()}
+              <div className="flex justify-between items-baseline pt-1">
+                <span className="text-xs font-bold text-slate-600 uppercase">Total Pagado:</span>
+                <span className="text-2xl font-black text-slate-900">
+                  {formatCurrency(selectedVentaForDetail.total)}
+                </span>
+              </div>
             </div>
 
             {/* Acciones */}
@@ -715,7 +756,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                 <a
                   href={`https://wa.me/57${selectedVentaForDetail.cliente_telefono.replace(/\D/g, '')}?text=${encodeURIComponent(
                     `¡Hola ${selectedVentaForDetail.cliente_nombre || ''}! Te enviamos el comprobante de tu compra en *${config?.nombre_negocio || 'Creaciones Pipe'}* por valor de ${formatCurrency(selectedVentaForDetail.total)}.\n` +
-                    `Prendas:\n${(selectedVentaForDetail.detalles || selectedVentaForDetail.detalles_venta || []).map((d) => `• ${d.cantidad}x ${d.nombre_producto} (Talla ${d.talla}) - ${formatCurrency(d.subtotal)}`).join('\n')}\n\n¡Gracias por tu compra!`
+                    `Prendas:\n${(selectedVentaForDetail.detalles || selectedVentaForDetail.detalles_venta || []).map((d) => `• ${d.cantidad}x ${d.nombre_producto} (Talla ${d.talla}) - ${formatCurrency(d.subtotal)}${d.descuento && d.descuento > 0 ? ` (Desc: -${formatCurrency(d.descuento * d.cantidad)})` : ''}`).join('\n')}\n\n¡Gracias por tu compra!`
                   )}`}
                   target="_blank"
                   rel="noopener noreferrer"

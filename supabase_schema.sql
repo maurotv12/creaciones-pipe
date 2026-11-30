@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS detalles_venta (
     talla TEXT NOT NULL,
     cantidad INT NOT NULL,
     precio_unitario NUMERIC(12, 2) NOT NULL,
+    descuento NUMERIC(12, 2) DEFAULT 0,
     subtotal NUMERIC(12, 2) NOT NULL
 );
 
@@ -219,4 +220,7 @@ ALTER TABLE ventas ADD COLUMN IF NOT EXISTS estado TEXT DEFAULT 'completada';
 ALTER TABLE ventas ADD COLUMN IF NOT EXISTS motivo_anulacion TEXT;
 ALTER TABLE ventas ADD COLUMN IF NOT EXISTS anulada_at TIMESTAMPTZ;
 ALTER TABLE ventas ADD COLUMN IF NOT EXISTS anulada_por TEXT;
+
+-- 13. Soporte para Descuentos Manuales por Prenda
+ALTER TABLE detalles_venta ADD COLUMN IF NOT EXISTS descuento NUMERIC(12, 2) DEFAULT 0;
 

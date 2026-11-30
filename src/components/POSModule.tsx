@@ -12,7 +12,8 @@ import {
   Banknote,
   Smartphone,
   School,
-  AlertCircle
+  AlertCircle,
+  Tag
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Colegio, Producto, Variante, SesionCaja, ConfiguracionNegocio } from '@/lib/types';
@@ -28,6 +29,7 @@ interface CartItem {
   precio: number;
   cantidad: number;
   stockDisponible: number;
+  descuento?: number;
 }
 
 interface POSModuleProps {
@@ -115,6 +117,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
           precio: variante.precio,
           cantidad: 1,
           stockDisponible: variante.stock,
+          descuento: 0,
         },
       ];
     });
@@ -136,11 +139,28 @@ export const POSModule: React.FC<POSModuleProps> = ({
     );
   };
 
+  const updateDiscount = (varianteId: string, descuento: number) => {
+    setCart((prev) =>
+      prev.map((item) => {
+        if (item.varianteId === varianteId) {
+          const cleanDesc = isNaN(descuento) ? 0 : Math.max(0, Math.min(item.precio, descuento));
+          return { ...item, descuento: cleanDesc };
+        }
+        return item;
+      })
+    );
+  };
+
   const removeFromCart = (varianteId: string) => {
     setCart((prev) => prev.filter((item) => item.varianteId !== varianteId));
   };
 
-  const totalVenta = cart.reduce((acc, item) => acc + item.precio * item.cantidad, 0);
+  const subtotalBruto = cart.reduce((acc, item) => acc + item.precio * item.cantidad, 0);
+  const totalDescuentos = cart.reduce(
+    (acc, item) => acc + Math.min(item.precio, Math.max(0, item.descuento || 0)) * item.cantidad,
+    0
+  );
+  const totalVenta = Math.max(0, subtotalBruto - totalDescuentos);
   const numMontoRecibido = parseFloat(montoRecibido) || 0;
   const cambio = metodoPago === 'efectivo' && numMontoRecibido >= totalVenta ? numMontoRecibido - totalVenta : 0;
 
@@ -192,17 +212,27 @@ export const POSModule: React.FC<POSModuleProps> = ({
       if (ventaError) throw ventaError;
 
       // 2. Insertar detalles de la venta
-      const detalles = cart.map((item) => ({
-        venta_id: ventaData.id,
-        variante_id: item.varianteId,
-        nombre_producto: `${item.nombreProducto} (${item.colegioNombre})`,
-        talla: item.talla,
-        cantidad: item.cantidad,
-        precio_unitario: item.precio,
-        subtotal: item.precio * item.cantidad,
-      }));
+      const detalles = cart.map((item) => {
+        const descUnitario = Math.min(item.precio, Math.max(0, item.descuento || 0));
+        return {
+          venta_id: ventaData.id,
+          variante_id: item.varianteId,
+          nombre_producto: `${item.nombreProducto} (${item.colegioNombre})`,
+          talla: item.talla,
+          cantidad: item.cantidad,
+          precio_unitario: item.precio,
+          descuento: descUnitario,
+          subtotal: Math.max(0, item.precio - descUnitario) * item.cantidad,
+        };
+      });
 
-      const { error: detError } = await supabase.from('detalles_venta').insert(detalles);
+      let { error: detError } = await supabase.from('detalles_venta').insert(detalles);
+      // Fallback si la columna descuento no existe aún en la base de datos de Supabase
+      if (detError && (detError.message?.includes('descuento') || detError.code === 'PGRST204')) {
+        const detallesSinDesc = detalles.map(({ descuento, ...rest }) => rest);
+        const retry = await supabase.from('detalles_venta').insert(detallesSinDesc);
+        detError = retry.error;
+      }
       if (detError) throw detError;
 
       // 3. Descontar stock de cada variante en la base de datos
@@ -220,13 +250,17 @@ export const POSModule: React.FC<POSModuleProps> = ({
         fecha: new Date().toISOString(),
         clienteNombre: clienteNombre || undefined,
         clienteTelefono: clienteTelefono || undefined,
-        items: cart.map((i) => ({
-          nombre: `${i.nombreProducto}`,
-          talla: i.talla,
-          cantidad: i.cantidad,
-          precioUnitario: i.precio,
-          subtotal: i.precio * i.cantidad,
-        })),
+        items: cart.map((i) => {
+          const descUnitario = Math.min(i.precio, Math.max(0, i.descuento || 0));
+          return {
+            nombre: `${i.nombreProducto}`,
+            talla: i.talla,
+            cantidad: i.cantidad,
+            precioUnitario: i.precio,
+            descuento: descUnitario,
+            subtotal: Math.max(0, i.precio - descUnitario) * i.cantidad,
+          };
+        }),
         metodoPago,
         total: totalVenta,
         montoRecibido: metodoPago === 'efectivo' ? (numMontoRecibido || totalVenta) : totalVenta,
@@ -417,55 +451,117 @@ export const POSModule: React.FC<POSModuleProps> = ({
                   <p className="text-xs mt-1">Haz clic en una talla del catálogo para agregarla a la venta.</p>
                 </div>
               ) : (
-                cart.map((item) => (
-                  <div key={item.varianteId} className="pt-3 first:pt-0 flex items-center justify-between gap-2">
-                    <div className="flex-1 min-w-0">
-                      <h4 className="text-xs font-bold text-slate-800 truncate">
-                        {item.nombreProducto}
-                      </h4>
-                      <p className="text-[11px] text-slate-500">
-                        {item.colegioNombre} • <span className="font-semibold text-blue-600">Talla {item.talla}</span>
-                      </p>
-                      <p className="text-xs font-semibold text-slate-900 mt-0.5">
-                        {formatCurrency(item.precio * item.cantidad)}
-                      </p>
-                    </div>
+                cart.map((item) => {
+                  const descUnitario = Math.min(item.precio, Math.max(0, item.descuento || 0));
+                  const tieneDescuento = descUnitario > 0;
+                  const itemSubtotal = Math.max(0, item.precio - descUnitario) * item.cantidad;
 
-                    {/* Controles de Cantidad (+ / -) */}
-                    <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
-                      <button
-                        onClick={() => updateQuantity(item.varianteId, -1)}
-                        className="w-6 h-6 rounded-lg bg-white shadow-xs flex items-center justify-center text-slate-600 hover:text-slate-900 active:scale-95"
-                      >
-                        <Minus className="w-3 h-3" />
-                      </button>
-                      <span className="w-5 text-center text-xs font-bold text-slate-800">
-                        {item.cantidad}
-                      </span>
-                      <button
-                        onClick={() => updateQuantity(item.varianteId, 1)}
-                        disabled={item.cantidad >= item.stockDisponible}
-                        className="w-6 h-6 rounded-lg bg-white shadow-xs flex items-center justify-center text-slate-600 hover:text-slate-900 active:scale-95 disabled:opacity-40"
-                      >
-                        <Plus className="w-3 h-3" />
-                      </button>
-                    </div>
+                  return (
+                    <div key={item.varianteId} className="pt-3 first:pt-0 flex flex-col gap-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex-1 min-w-0">
+                          <h4 className="text-xs font-bold text-slate-800 truncate">
+                            {item.nombreProducto}
+                          </h4>
+                          <p className="text-[11px] text-slate-500">
+                            {item.colegioNombre} • <span className="font-semibold text-blue-600">Talla {item.talla}</span>
+                          </p>
 
-                    {/* Eliminar item */}
-                    <button
-                      onClick={() => removeFromCart(item.varianteId)}
-                      className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            {tieneDescuento ? (
+                              <>
+                                <span className="text-xs font-black text-emerald-700">
+                                  {formatCurrency(itemSubtotal)}
+                                </span>
+                                <span className="text-[10px] text-slate-400 line-through">
+                                  {formatCurrency(item.precio * item.cantidad)}
+                                </span>
+                                <span className="text-[9px] font-bold text-emerald-700 bg-emerald-50 px-1 py-0.2 rounded border border-emerald-200">
+                                  -{formatCurrency(descUnitario * item.cantidad)}
+                                </span>
+                              </>
+                            ) : (
+                              <span className="text-xs font-semibold text-slate-900">
+                                {formatCurrency(itemSubtotal)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Controles de Cantidad (+ / -) y Eliminar */}
+                        <div className="flex items-center gap-1">
+                          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+                            <button
+                              onClick={() => updateQuantity(item.varianteId, -1)}
+                              className="w-6 h-6 rounded-lg bg-white shadow-xs flex items-center justify-center text-slate-600 hover:text-slate-900 active:scale-95"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span className="w-5 text-center text-xs font-bold text-slate-800">
+                              {item.cantidad}
+                            </span>
+                            <button
+                              onClick={() => updateQuantity(item.varianteId, 1)}
+                              disabled={item.cantidad >= item.stockDisponible}
+                              className="w-6 h-6 rounded-lg bg-white shadow-xs flex items-center justify-center text-slate-600 hover:text-slate-900 active:scale-95 disabled:opacity-40"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+
+                          <button
+                            onClick={() => removeFromCart(item.varianteId)}
+                            className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition-colors"
+                            title="Eliminar prenda"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Campo para Descuento Manual por Prenda */}
+                      <div className="flex items-center justify-between bg-slate-50 px-2.5 py-1.5 rounded-xl border border-slate-200/80">
+                        <label className="text-[10px] font-bold text-slate-600 uppercase tracking-wider flex items-center gap-1">
+                          <Tag className="w-3 h-3 text-emerald-600" />
+                          <span>Desc. por prenda:</span>
+                        </label>
+                        <div className="relative flex items-center">
+                          <span className="absolute left-2 text-[11px] font-bold text-slate-400">$</span>
+                          <input
+                            type="number"
+                            min="0"
+                            max={item.precio}
+                            step="500"
+                            placeholder="0"
+                            value={item.descuento || ''}
+                            onChange={(e) => updateDiscount(item.varianteId, parseFloat(e.target.value) || 0)}
+                            className="w-24 pl-5 pr-2 py-1 bg-white border border-slate-200 focus:border-emerald-500 rounded-lg text-xs font-bold text-slate-800 text-right focus:ring-1 focus:ring-emerald-500 transition-colors"
+                            title="Descuento manual en pesos para cada unidad de esta prenda"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
               )}
             </div>
 
             {/* Resumen y Botón de Cobrar */}
             {cart.length > 0 && (
               <div className="p-4 bg-slate-50 border-t border-slate-200 space-y-3">
+                {totalDescuentos > 0 && (
+                  <div className="space-y-1 pb-2 border-b border-slate-200 text-xs">
+                    <div className="flex justify-between text-slate-500">
+                      <span>Subtotal bruto</span>
+                      <span>{formatCurrency(subtotalBruto)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold text-emerald-600">
+                      <span>Descuento aplicado</span>
+                      <span>-{formatCurrency(totalDescuentos)}</span>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex justify-between items-baseline">
                   <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Total a Pagar</span>
                   <span className="text-2xl font-black text-slate-900">
@@ -502,9 +598,23 @@ export const POSModule: React.FC<POSModuleProps> = ({
           <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200">
             
             <div className="p-6 bg-slate-900 text-white">
-              <span className="text-xs font-semibold text-blue-400 uppercase tracking-wider">Confirmar Cobro</span>
-              <div className="text-3xl font-black mt-1">
-                {formatCurrency(totalVenta)}
+              <div className="flex justify-between items-start">
+                <div>
+                  <span className="text-xs font-semibold text-blue-400 uppercase tracking-wider">Confirmar Cobro</span>
+                  <div className="text-3xl font-black mt-1">
+                    {formatCurrency(totalVenta)}
+                  </div>
+                </div>
+                {totalDescuentos > 0 && (
+                  <div className="text-right">
+                    <span className="text-[11px] text-slate-400 line-through block">
+                      {formatCurrency(subtotalBruto)}
+                    </span>
+                    <span className="text-xs font-bold text-emerald-400 bg-emerald-950/60 border border-emerald-500/30 px-2 py-0.5 rounded-full inline-block mt-0.5">
+                      Ahorro: -{formatCurrency(totalDescuentos)}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 

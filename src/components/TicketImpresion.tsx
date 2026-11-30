@@ -18,6 +18,7 @@ export interface TicketData {
     talla: string;
     cantidad: number;
     precioUnitario: number;
+    descuento?: number;
     subtotal: number;
   }[];
   metodoPago?: string;
@@ -70,16 +71,25 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
     msg += `--------------------------------\n`;
 
     if (data.tipo === 'venta') {
+      const totalDescuentos = data.items?.reduce((acc, item) => acc + (item.descuento || 0) * item.cantidad, 0) || 0;
       msg += `🧾 *COMPROBANTE DE COMPRA*\n`;
       msg += `📅 Fecha: ${formatDateTime(data.fecha)}\n`;
       if (data.clienteNombre) msg += `👤 Cliente: ${data.clienteNombre}\n`;
       msg += `--------------------------------\n`;
       if (data.items) {
         data.items.forEach((item) => {
-          msg += `• ${item.cantidad}x ${item.nombre} (Talla ${item.talla}) - ${formatCurrency(item.subtotal)}\n`;
+          if (item.descuento && item.descuento > 0) {
+            msg += `• ${item.cantidad}x ${item.nombre} (Talla ${item.talla}) - ${formatCurrency(item.subtotal)} (Desc: -${formatCurrency(item.descuento * item.cantidad)})\n`;
+          } else {
+            msg += `• ${item.cantidad}x ${item.nombre} (Talla ${item.talla}) - ${formatCurrency(item.subtotal)}\n`;
+          }
         });
       }
       msg += `--------------------------------\n`;
+      if (totalDescuentos > 0) {
+        msg += `Subtotal: ${formatCurrency((data.total || 0) + totalDescuentos)}\n`;
+        msg += `Descuento Total: -${formatCurrency(totalDescuentos)}\n`;
+      }
       msg += `*TOTAL: ${formatCurrency(data.total || 0)}*\n`;
       msg += `💳 Pago: ${data.metodoPago?.toUpperCase() || 'EFECTIVO'}\n`;
       if (data.cambio && data.cambio > 0) {
@@ -170,7 +180,12 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
                       <tr key={idx} className="border-b border-slate-100">
                         <td className="py-1">
                           <div>{item.cantidad}x {item.nombre}</div>
-                          <div className="text-[10px] text-slate-500">Talla: {item.talla} (${item.precioUnitario})</div>
+                          <div className="text-[10px] text-slate-500">
+                            Talla: {item.talla} (${item.precioUnitario})
+                            {item.descuento && item.descuento > 0 ? (
+                              <span className="font-semibold text-slate-800"> (Desc: -{formatCurrency(item.descuento)} c/u)</span>
+                            ) : null}
+                          </div>
                         </td>
                         <td className="py-1 text-right align-top font-semibold">
                           {formatCurrency(item.subtotal)}
@@ -183,6 +198,24 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
                 <div className="border-t border-dashed border-slate-400 my-2" />
 
                 <div className="space-y-1">
+                  {(() => {
+                    const totalDescuentos = data.items?.reduce((acc, item) => acc + (item.descuento || 0) * item.cantidad, 0) || 0;
+                    if (totalDescuentos > 0) {
+                      return (
+                        <>
+                          <div className="flex justify-between text-xs text-slate-500">
+                            <span>Subtotal:</span>
+                            <span>{formatCurrency((data.total || 0) + totalDescuentos)}</span>
+                          </div>
+                          <div className="flex justify-between text-xs font-semibold text-emerald-700">
+                            <span>Descuento Total:</span>
+                            <span>-{formatCurrency(totalDescuentos)}</span>
+                          </div>
+                        </>
+                      );
+                    }
+                    return null;
+                  })()}
                   <div className="flex justify-between font-bold text-sm">
                     <span>TOTAL:</span>
                     <span>{formatCurrency(data.total || 0)}</span>

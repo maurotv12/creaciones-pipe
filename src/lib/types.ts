@@ -82,6 +82,7 @@ export interface DetalleVenta {
   talla: string;
   cantidad: number;
   precio_unitario: number;
+  descuento?: number;
   subtotal: number;
 }
 

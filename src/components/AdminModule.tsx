@@ -516,11 +516,16 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                                 {totalPrendas} {totalPrendas === 1 ? 'prenda' : 'prendas'}
                               </span>
                               {items.slice(0, 2).map((d, idx) => (
-                                <div key={idx} className="text-[11px] text-slate-700 truncate" title={`${d.cantidad}x ${d.nombre_producto} (${d.talla})`}>
+                                <div key={idx} className="text-[11px] text-slate-700 truncate" title={`${d.cantidad}x ${d.nombre_producto} (${d.talla})${d.descuento ? ` [Desc: -$${d.descuento}]` : ''}`}>
                                   <span className="font-bold text-slate-900">{d.cantidad}x</span> {d.nombre_producto}{' '}
                                   <span className="text-[10px] font-bold text-blue-600 bg-slate-100 px-1 py-0.2 rounded">
                                     {d.talla}
                                   </span>
+                                  {d.descuento && d.descuento > 0 ? (
+                                    <span className="text-[9px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 rounded ml-1">
+                                      Desc
+                                    </span>
+                                  ) : null}
                                 </div>
                               ))}
                               {items.length > 2 && (
@@ -555,6 +560,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                                       talla: d.talla,
                                       cantidad: d.cantidad,
                                       precioUnitario: d.precio_unitario,
+                                      descuento: d.descuento || 0,
                                       subtotal: d.subtotal,
                                     }))
                                   : [{
