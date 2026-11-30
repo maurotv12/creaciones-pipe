@@ -25,7 +25,14 @@ function AppContent() {
   const [dbOffline, setDbOffline] = useState(false);
 
   useEffect(() => {
+    // Timeout de seguridad: Si la base de datos tarda más de 2.5s, no bloquear la pantalla
+    const safetyTimeout = setTimeout(() => {
+      setLoadingInitial(false);
+    }, 2500);
+
     loadGlobalState();
+
+    return () => clearTimeout(safetyTimeout);
   }, []);
 
   // Blindaje: Si el usuario activo no es admin y está en la pestaña admin, redirigir a pos
@@ -38,34 +45,63 @@ function AppContent() {
   const loadGlobalState = async () => {
     try {
       setDbOffline(false);
+
+      // Función con límite de tiempo para no congelar la carga
+      const fetchWithTimeout = async (promiseLike: any, timeoutMs = 2500): Promise<any> => {
+        let timer: any;
+        const timeoutPromise = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Failed to fetch (timeout)')), timeoutMs);
+        });
+        try {
+          return await Promise.race([Promise.resolve(promiseLike), timeoutPromise]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
       // 1. Cargar turno de caja activo si existe
-      const { data: sesionData, error: sesionError } = await supabase
-        .from('sesiones_caja')
-        .select('*')
-        .eq('estado', 'abierta')
-        .order('fecha_apertura', { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      try {
+        const sesionRes: any = await fetchWithTimeout(
+          supabase
+            .from('sesiones_caja')
+            .select('*')
+            .eq('estado', 'abierta')
+            .order('fecha_apertura', { ascending: false })
+            .limit(1)
+            .maybeSingle()
+        );
 
-      if (sesionError && (sesionError.message?.includes('Failed to fetch') || sesionError.message?.includes('fetch failed'))) {
-        setDbOffline(true);
-      }
+        if (sesionRes?.error && (sesionRes.error.message?.includes('Failed to fetch') || sesionRes.error.message?.includes('fetch failed'))) {
+          setDbOffline(true);
+        }
 
-      if (sesionData) {
-        setSesionActiva(sesionData as SesionCaja);
-      } else {
-        setSesionActiva(null);
+        if (sesionRes?.data) {
+          setSesionActiva(sesionRes.data as SesionCaja);
+        } else {
+          setSesionActiva(null);
+        }
+      } catch (e: any) {
+        console.warn('Aviso al cargar sesiones_caja:', e?.message);
+        if (e?.message?.includes('Failed to fetch') || e?.message?.includes('timeout')) {
+          setDbOffline(true);
+        }
       }
 
       // 2. Cargar configuración del negocio
-      const { data: configData } = await supabase
-        .from('configuracion_negocio')
-        .select('*')
-        .limit(1)
-        .maybeSingle();
+      try {
+        const configRes: any = await fetchWithTimeout(
+          supabase
+            .from('configuracion_negocio')
+            .select('*')
+            .limit(1)
+            .maybeSingle()
+        );
 
-      if (configData) {
-        setConfig(configData as ConfiguracionNegocio);
+        if (configRes?.data) {
+          setConfig(configRes.data as ConfiguracionNegocio);
+        }
+      } catch (e: any) {
+        console.warn('Aviso al cargar configuracion_negocio:', e?.message);
       }
     } catch (err: any) {
       console.error('Error al cargar estado global:', err);
@@ -79,10 +115,20 @@ function AppContent() {
 
   if (loadingInitial) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-center space-y-3">
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="text-center space-y-4 max-w-sm bg-white p-8 rounded-3xl border border-slate-200 shadow-sm">
           <div className="inline-block animate-spin rounded-full h-10 w-10 border-4 border-blue-600 border-t-transparent" />
-          <p className="text-sm font-bold text-slate-700">Iniciando Creaciones Pipe...</p>
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Iniciando Creaciones Pipe...</h2>
+            <p className="text-xs text-slate-500 mt-1">Conectando con la base de datos...</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setLoadingInitial(false)}
+            className="w-full py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition-colors"
+          >
+            Entrar al Mostrador ahora →
+          </button>
         </div>
       </div>
     );
