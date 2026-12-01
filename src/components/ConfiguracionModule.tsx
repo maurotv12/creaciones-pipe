@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { ConfiguracionNegocio } from '@/lib/types';
+import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 
 interface ConfiguracionModuleProps {
@@ -24,6 +25,7 @@ export const ConfiguracionModule: React.FC<ConfiguracionModuleProps> = ({
   config,
   onRefreshConfig,
 }) => {
+  const { isAdmin } = useAuth();
   const [nombreNegocio, setNombreNegocio] = useState(config?.nombre_negocio || 'Creaciones Pipe');
   const [telefonoWhatsApp, setTelefonoWhatsApp] = useState(config?.telefono_whatsapp || '');
   const [direccion, setDireccion] = useState(config?.direccion || '');
@@ -37,8 +39,13 @@ export const ConfiguracionModule: React.FC<ConfiguracionModuleProps> = ({
   // Ticket de prueba para la ticketera
   const [testTicket, setTestTicket] = useState<TicketData | null>(null);
 
+  if (!isAdmin) {
+    return null;
+  }
+
   const handleGuardar = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isAdmin) return;
     setSaving(true);
     setSavedSuccess(false);
 

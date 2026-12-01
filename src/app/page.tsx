@@ -117,9 +117,9 @@ function AppContent() {
     }
   }, [currentUser?.id, loadGlobalState]);
 
-  // Blindaje: Si el usuario activo no es admin y está en la pestaña admin, redirigir a pos
+  // Blindaje: Si el usuario activo no es admin y está en admin o ajustes, redirigir a pos
   useEffect(() => {
-    if (!isAdmin && currentTab === 'admin') {
+    if (!isAdmin && (currentTab === 'admin' || currentTab === 'configuracion')) {
       setCurrentTab('pos');
     }
   }, [isAdmin, currentTab]);
@@ -262,7 +262,7 @@ function AppContent() {
           )
         )}
 
-        {currentTab === 'configuracion' && (
+        {currentTab === 'configuracion' && isAdmin && (
           <ConfiguracionModule
             config={config}
             onRefreshConfig={() => loadGlobalState(currentUser.id)}

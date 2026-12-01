@@ -40,7 +40,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'confeccion', label: 'Confección', icon: Scissors, adminOnly: false },
     { id: 'caja', label: 'Turno Caja', icon: DollarSign, adminOnly: false },
     { id: 'admin', label: 'Administración', icon: ShieldCheck, adminOnly: true },
-    { id: 'configuracion', label: 'Ajustes', icon: Settings, adminOnly: false },
+    { id: 'configuracion', label: 'Ajustes', icon: Settings, adminOnly: true },
   ];
 
   const navItems = allNavItems.filter((item) => !item.adminOnly || isAdmin);
@@ -149,7 +149,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Barra de Navegación Inferior Móvil */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 pb-safe print:hidden shadow-lg">
-        <div className={`grid h-16 ${isAdmin ? 'grid-cols-7' : 'grid-cols-6'}`}>
+        <div className={`grid h-16 ${isAdmin ? 'grid-cols-7' : 'grid-cols-5'}`}>
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentTab === item.id;
