@@ -41,9 +41,11 @@ CREATE TABLE IF NOT EXISTS variantes (
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
--- 5. Control de Turnos / Sesiones de Caja
+-- 5. Control de Turnos / Sesiones de Caja (Soporta múltiples cajas simultáneas por vendedor)
 CREATE TABLE IF NOT EXISTS sesiones_caja (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    usuario_id UUID,
+    usuario_nombre TEXT,
     monto_apertura NUMERIC(12, 2) NOT NULL,
     monto_cierre NUMERIC(12, 2),
     monto_esperado NUMERIC(12, 2),
@@ -68,6 +70,9 @@ CREATE TABLE IF NOT EXISTS movimientos_caja (
 CREATE TABLE IF NOT EXISTS ventas (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     sesion_caja_id UUID REFERENCES sesiones_caja(id) ON DELETE SET NULL,
+    vendedor_id UUID,
+    vendedor_nombre TEXT,
+    registrado_por_nombre TEXT,
     cliente_nombre TEXT,
     cliente_telefono TEXT,
     metodo_pago TEXT NOT NULL, -- 'efectivo', 'transferencia', 'mixto'
@@ -197,11 +202,16 @@ CREATE POLICY "Acceso total pedidos_confeccion" ON pedidos_confeccion FOR ALL US
 CREATE POLICY "Acceso total abonos" ON abonos FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Acceso total configuracion_negocio" ON configuracion_negocio FOR ALL USING (true) WITH CHECK (true);
 
--- 11. Usuarios y Roles (PIN de acceso rápido para Administrador y Vendedor)
+-- 11. Usuarios y Roles (Login con usuario/contraseña + PIN rápido para autorizaciones exprés)
 CREATE TABLE IF NOT EXISTS usuarios (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     nombre TEXT NOT NULL,
-    pin TEXT NOT NULL,
+    username TEXT UNIQUE,
+    password_hash TEXT,
+    email TEXT,
+    telefono TEXT,
+    documento TEXT,
+    pin TEXT DEFAULT '0000',
     rol TEXT NOT NULL DEFAULT 'vendedor', -- 'admin' o 'vendedor'
     activo BOOLEAN DEFAULT true,
     created_at TIMESTAMPTZ DEFAULT now()
@@ -210,9 +220,9 @@ CREATE TABLE IF NOT EXISTS usuarios (
 ALTER TABLE usuarios ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Acceso total usuarios" ON usuarios FOR ALL USING (true) WITH CHECK (true);
 
-INSERT INTO usuarios (nombre, pin, rol) VALUES
-('Administrador Pipe', '1234', 'admin'),
-('Vendedor Mostrador', '0000', 'vendedor')
+INSERT INTO usuarios (nombre, username, password_hash, pin, rol) VALUES
+('Administrador Pipe', 'admin', '$2b$10$wphoUI1g.hh1UWjorlAmEedz355injiENGR3qoQqRYaN3w8lxC5Wm', '1234', 'admin'),
+('Vendedor Mostrador', 'vendedor', '$2b$10$RpD7nVqN8IYuWu7YLo7CJ.2KKrmjkHO/clowqNtnIcfRAGKW2dd9.', '0000', 'vendedor')
 ON CONFLICT DO NOTHING;
 
 -- 12. Actualización para Ventas Existentes (Migración de Validación y Anulación)
@@ -223,4 +233,33 @@ ALTER TABLE ventas ADD COLUMN IF NOT EXISTS anulada_por TEXT;
 
 -- 13. Soporte para Descuentos Manuales por Prenda
 ALTER TABLE detalles_venta ADD COLUMN IF NOT EXISTS descuento NUMERIC(12, 2) DEFAULT 0;
+
+-- 14. Migración de Autenticación (Usuario + Contraseña), Múltiples Cajas y Vendedor en Ventas
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS username TEXT UNIQUE;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS password_hash TEXT;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS email TEXT;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS telefono TEXT;
+ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS documento TEXT;
+
+ALTER TABLE sesiones_caja ADD COLUMN IF NOT EXISTS usuario_id UUID REFERENCES usuarios(id) ON DELETE SET NULL;
+ALTER TABLE sesiones_caja ADD COLUMN IF NOT EXISTS usuario_nombre TEXT;
+
+ALTER TABLE ventas ADD COLUMN IF NOT EXISTS vendedor_id UUID REFERENCES usuarios(id) ON DELETE SET NULL;
+ALTER TABLE ventas ADD COLUMN IF NOT EXISTS vendedor_nombre TEXT;
+ALTER TABLE ventas ADD COLUMN IF NOT EXISTS registrado_por_nombre TEXT;
+
+-- Asignar credenciales iniciales a los usuarios base existentes si aún no tienen username
+UPDATE usuarios
+SET username = 'admin',
+    password_hash = '$2b$10$wphoUI1g.hh1UWjorlAmEedz355injiENGR3qoQqRYaN3w8lxC5Wm'
+WHERE id = (
+    SELECT id FROM usuarios WHERE rol = 'admin' AND username IS NULL ORDER BY created_at LIMIT 1
+);
+
+UPDATE usuarios
+SET username = 'vendedor',
+    password_hash = '$2b$10$RpD7nVqN8IYuWu7YLo7CJ.2KKrmjkHO/clowqNtnIcfRAGKW2dd9.'
+WHERE id = (
+    SELECT id FROM usuarios WHERE rol = 'vendedor' AND username IS NULL ORDER BY created_at LIMIT 1
+);
 

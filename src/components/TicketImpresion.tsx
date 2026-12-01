@@ -11,6 +11,7 @@ export interface TicketData {
   fecha: string;
   clienteNombre?: string;
   clienteTelefono?: string;
+  vendedorNombre?: string;
   colegio?: string;
   // Para ventas
   items?: {
@@ -74,6 +75,7 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
       const totalDescuentos = data.items?.reduce((acc, item) => acc + (item.descuento || 0) * item.cantidad, 0) || 0;
       msg += `🧾 *COMPROBANTE DE COMPRA*\n`;
       msg += `📅 Fecha: ${formatDateTime(data.fecha)}\n`;
+      if (data.vendedorNombre) msg += `🏷️ Atendido por: ${data.vendedorNombre}\n`;
       if (data.clienteNombre) msg += `👤 Cliente: ${data.clienteNombre}\n`;
       msg += `--------------------------------\n`;
       if (data.items) {
@@ -162,6 +164,9 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
             {data.tipo === 'venta' && (
               <>
                 <div className="text-center font-bold mb-2">TICKET DE COMPRA</div>
+                {data.vendedorNombre && (
+                  <p className="mb-1 text-[11px]">Atendido por: {data.vendedorNombre}</p>
+                )}
                 {data.clienteNombre && (
                   <p className="mb-2">Cliente: {data.clienteNombre}</p>
                 )}

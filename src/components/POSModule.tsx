@@ -13,11 +13,14 @@ import {
   Smartphone,
   School,
   AlertCircle,
-  Tag
+  Tag,
+  Lock,
+  UserCheck
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Colegio, Producto, Variante, SesionCaja, ConfiguracionNegocio } from '@/lib/types';
 import { formatCurrency } from '@/lib/formatters';
+import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 
 interface CartItem {
@@ -34,15 +37,19 @@ interface CartItem {
 
 interface POSModuleProps {
   sesionActiva: SesionCaja | null;
+  cajasAbiertas?: SesionCaja[];
   config: ConfiguracionNegocio | null;
   onOpenCajaTab: () => void;
 }
 
 export const POSModule: React.FC<POSModuleProps> = ({
   sesionActiva,
+  cajasAbiertas = [],
   config,
   onOpenCajaTab
 }) => {
+  const { currentUser, isAdmin, usuarios } = useAuth();
+  const [selectedVendedorId, setSelectedVendedorId] = useState<string>('');
   const [colegios, setColegios] = useState<Colegio[]>([]);
   const [productos, setProductos] = useState<Producto[]>([]);
   const [selectedColegio, setSelectedColegio] = useState<string>('todos');
@@ -64,6 +71,24 @@ export const POSModule: React.FC<POSModuleProps> = ({
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (currentUser?.id && !selectedVendedorId) {
+      setSelectedVendedorId(currentUser.id);
+    }
+  }, [currentUser?.id, selectedVendedorId]);
+
+  const vendedoresActivos = usuarios.filter((u) => u.activo);
+  const vendedorAsignado = isAdmin
+    ? vendedoresActivos.find((u) => u.id === selectedVendedorId) || currentUser
+    : currentUser;
+
+  const cajaDelVendedor = vendedorAsignado
+    ? cajasAbiertas.find((c) => c.usuario_id === vendedorAsignado.id) || null
+    : null;
+
+  // Caja donde entrará el dinero: si el Admin selecciona un vendedor con caja abierta, entra a esa caja; si no, a la del Admin.
+  const cajaDestino = isAdmin ? cajaDelVendedor || sesionActiva : sesionActiva;
 
   const loadData = async () => {
     setLoading(true);
@@ -176,6 +201,10 @@ export const POSModule: React.FC<POSModuleProps> = ({
 
   const handleProcesarVenta = async () => {
     if (cart.length === 0) return;
+    if (!cajaDestino) {
+      alert('Acción bloqueada: No hay un turno de caja abierto para registrar esta venta. Abre un turno de caja primero.');
+      return;
+    }
     if (metodoPago === 'efectivo' && numMontoRecibido > 0 && numMontoRecibido < totalVenta) {
       alert('El monto en efectivo recibido es menor al total de la venta.');
       return;
@@ -183,9 +212,12 @@ export const POSModule: React.FC<POSModuleProps> = ({
 
     setProcessingVenta(true);
     try {
-      // 1. Crear registro de venta
+      // 1. Crear registro de venta vinculado a la caja destino y vendedor asignado
       const ventaPayload: any = {
-        sesion_caja_id: sesionActiva ? sesionActiva.id : null,
+        sesion_caja_id: cajaDestino.id,
+        vendedor_id: vendedorAsignado?.id || null,
+        vendedor_nombre: vendedorAsignado?.nombre || currentUser?.nombre || null,
+        registrado_por_nombre: currentUser?.nombre || null,
         cliente_nombre: clienteNombre.trim() || null,
         cliente_telefono: clienteTelefono.trim() || null,
         metodo_pago: metodoPago,
@@ -201,9 +233,17 @@ export const POSModule: React.FC<POSModuleProps> = ({
         .select()
         .single();
 
-      // Si falla porque no existe aún la columna 'estado' en Supabase, reintentar sin ella
-      if (ventaError && (ventaError.message?.includes('estado') || ventaError.code === 'PGRST204')) {
+      // Fallback si faltan columnas nuevas aún en Supabase
+      if (
+        ventaError &&
+        (ventaError.message?.includes('estado') ||
+          ventaError.message?.includes('vendedor_id') ||
+          ventaError.code === 'PGRST204')
+      ) {
         delete ventaPayload.estado;
+        delete ventaPayload.vendedor_id;
+        delete ventaPayload.vendedor_nombre;
+        delete ventaPayload.registrado_por_nombre;
         const retry = await supabase.from('ventas').insert(ventaPayload).select().single();
         ventaData = retry.data;
         ventaError = retry.error;
@@ -250,6 +290,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
         fecha: new Date().toISOString(),
         clienteNombre: clienteNombre || undefined,
         clienteTelefono: clienteTelefono || undefined,
+        vendedorNombre: vendedorAsignado?.nombre || undefined,
         items: cart.map((i) => {
           const descUnitario = Math.min(i.precio, Math.max(0, i.descuento || 0));
           return {
@@ -287,20 +328,20 @@ export const POSModule: React.FC<POSModuleProps> = ({
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-8">
       
-      {/* Aviso de Caja Cerrada si no hay turno abierto */}
-      {!sesionActiva && (
-        <div className="mb-6 p-4 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-amber-900 shadow-sm">
+      {/* Bloqueo obligatorio si no hay turno de caja abierto */}
+      {!cajaDestino && (
+        <div className="mb-6 p-4 rounded-2xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-rose-900 shadow-sm">
           <div className="flex items-center gap-3">
-            <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+            <Lock className="w-5 h-5 text-rose-600 shrink-0" />
             <p className="text-sm">
-              <strong>Atención:</strong> No hay un turno de caja abierto. Puedes realizar ventas, pero se recomienda abrir la caja para llevar el conteo exacto de efectivo del día.
+              <strong>Caja Cerrada:</strong> No es posible registrar ventas hasta que abras tu turno de caja.
             </p>
           </div>
           <button
             onClick={onOpenCajaTab}
-            className="whitespace-nowrap px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold rounded-xl transition-colors shadow-sm"
+            className="whitespace-nowrap px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-xl transition-colors shadow-sm"
           >
-            Abrir Caja Ahora
+            Abrir Turno de Caja →
           </button>
         </div>
       )}
@@ -546,6 +587,41 @@ export const POSModule: React.FC<POSModuleProps> = ({
               )}
             </div>
 
+            {/* Selector de Vendedor (Visible solo para Administrador) */}
+            {isAdmin && (
+              <div className="px-4 py-3 bg-blue-50/70 border-b border-blue-100 space-y-1.5">
+                <label className="text-[10px] font-bold text-blue-800 uppercase tracking-wider flex items-center gap-1.5">
+                  <UserCheck className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Vendedor que realiza la venta:</span>
+                </label>
+                <select
+                  value={selectedVendedorId}
+                  onChange={(e) => setSelectedVendedorId(e.target.value)}
+                  className="w-full px-2.5 py-2 bg-white border border-blue-200 rounded-xl text-xs font-bold text-slate-800 focus:ring-2 focus:ring-blue-500"
+                >
+                  {vendedoresActivos.map((u) => {
+                    const tieneCaja = cajasAbiertas.some((c) => c.usuario_id === u.id);
+                    return (
+                      <option key={u.id} value={u.id}>
+                        {u.nombre} ({u.rol === 'admin' ? 'Admin' : 'Vendedor'}) —{' '}
+                        {tieneCaja ? 'Caja abierta' : 'Sin caja propia'}
+                      </option>
+                    );
+                  })}
+                </select>
+                {cajaDestino ? (
+                  <p className="text-[10px] text-emerald-700 font-semibold">
+                    ✓ Esta venta entrará a la caja abierta de:{' '}
+                    <strong>{cajaDestino.usuario_nombre || currentUser?.nombre}</strong>
+                  </p>
+                ) : (
+                  <p className="text-[10px] text-rose-600 font-semibold">
+                    ⚠ Ni {vendedorAsignado?.nombre} ni tú tienen caja abierta. Abre una para cobrar.
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Resumen y Botón de Cobrar */}
             {cart.length > 0 && (
               <div className="p-4 bg-slate-50 border-t border-slate-200 space-y-3">
@@ -569,6 +645,12 @@ export const POSModule: React.FC<POSModuleProps> = ({
                   </span>
                 </div>
 
+                {!cajaDestino && (
+                  <p className="text-[11px] font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl p-2 text-center">
+                    🔒 Abre un turno de caja para habilitar el cobro
+                  </p>
+                )}
+
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     onClick={() => setCart([])}
@@ -577,11 +659,18 @@ export const POSModule: React.FC<POSModuleProps> = ({
                     Vaciar
                   </button>
                   <button
-                    onClick={() => setShowCobroModal(true)}
-                    className="py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-sm shadow-md shadow-blue-500/20 transition-all flex items-center justify-center gap-2"
+                    disabled={!cajaDestino}
+                    onClick={() => {
+                      if (!cajaDestino) {
+                        onOpenCajaTab();
+                        return;
+                      }
+                      setShowCobroModal(true);
+                    }}
+                    className="py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-sm shadow-md shadow-blue-500/20 transition-all flex items-center justify-center gap-2 disabled:bg-slate-300 disabled:shadow-none disabled:cursor-not-allowed"
                   >
-                    <span>Cobrar</span>
-                    <Check className="w-4 h-4" />
+                    <span>{cajaDestino ? 'Cobrar' : 'Caja Cerrada'}</span>
+                    {cajaDestino ? <Check className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
                   </button>
                 </div>
               </div>

@@ -54,6 +54,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
   const [ventaParaAnular, setVentaParaAnular] = useState<Venta | null>(null);
   const [motivoAnulacion, setMotivoAnulacion] = useState('');
   const [showAdminPinModal, setShowAdminPinModal] = useState(false);
+  const [authorizedAdminName, setAuthorizedAdminName] = useState<string | null>(null);
   const [anulando, setAnulando] = useState(false);
 
   useEffect(() => {
@@ -148,6 +149,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
     const matchesSearch =
       (v.cliente_nombre && v.cliente_nombre.toLowerCase().includes(query)) ||
       (v.cliente_telefono && v.cliente_telefono.includes(query)) ||
+      (v.vendedor_nombre && v.vendedor_nombre.toLowerCase().includes(query)) ||
       (items.some((d) => d.nombre_producto.toLowerCase().includes(query) || d.talla.toLowerCase().includes(query))) ||
       v.id.toLowerCase().includes(query);
 
@@ -171,6 +173,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
   const handleSolicitarAnulacion = (venta: Venta) => {
     setVentaParaAnular(venta);
     setMotivoAnulacion('');
+    setAuthorizedAdminName(null);
     if (!isAdmin) {
       setShowAdminPinModal(true);
     }
@@ -194,7 +197,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
           estado: 'anulada',
           motivo_anulacion: motivoAnulacion.trim(),
           anulada_at: new Date().toISOString(),
-          anulada_por: currentUser?.nombre || 'Administrador',
+          anulada_por: authorizedAdminName || currentUser?.nombre || 'Administrador',
         })
         .eq('id', ventaParaAnular.id);
 
@@ -242,6 +245,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
       fecha: v.created_at,
       clienteNombre: v.cliente_nombre || undefined,
       clienteTelefono: v.cliente_telefono || undefined,
+      vendedorNombre: v.vendedor_nombre || undefined,
       metodoPago: v.metodo_pago,
       total: v.total,
       montoRecibido: v.monto_recibido || v.total,
@@ -472,7 +476,12 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                       }`}
                     >
                       <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">
-                        {formatDateTime(v.created_at)}
+                        <div>{formatDateTime(v.created_at)}</div>
+                        {v.vendedor_nombre && (
+                          <span className="text-[10px] font-semibold text-blue-600 block mt-0.5">
+                            Vendedor: {v.vendedor_nombre}
+                          </span>
+                        )}
                       </td>
 
                       <td className="py-3 px-4">
@@ -625,6 +634,12 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                 <div className="flex justify-between">
                   <span className="text-slate-500 font-medium">Teléfono / WhatsApp:</span>
                   <span className="font-bold text-slate-800">{selectedVentaForDetail.cliente_telefono}</span>
+                </div>
+              )}
+              {selectedVentaForDetail.vendedor_nombre && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500 font-medium">Vendedor:</span>
+                  <span className="font-bold text-slate-800">{selectedVentaForDetail.vendedor_nombre}</span>
                 </div>
               )}
               <div className="flex justify-between">
@@ -845,13 +860,15 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
         onClose={() => {
           setShowAdminPinModal(false);
           setVentaParaAnular(null);
+          setAuthorizedAdminName(null);
         }}
         requiredRole="admin"
-        title="Autorización de Administrador"
-        description="Ingresa el PIN de Administrador (1234) para autorizar la anulación de esta venta"
-        onSuccess={() => {
+        title="Autorización Exprés de Administrador"
+        description="Solicita al Administrador su PIN de 4 dígitos para autorizar la anulación sin cerrar tu sesión"
+        onSuccess={(authorizedUser) => {
+          setAuthorizedAdminName(authorizedUser?.nombre || 'Administrador');
           setShowAdminPinModal(false);
-          // Ya fue autorizado como admin, el modal de anulación queda visible para ingresar el motivo
+          // Ya fue autorizado, el modal de anulación queda visible para ingresar el motivo
         }}
       />
 

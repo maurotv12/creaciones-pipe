@@ -818,8 +818,8 @@ export const InventarioModule: React.FC = () => {
           setActionAfterPin(null);
         }}
         requiredRole="admin"
-        title="Autorización Requerida"
-        description="Ingresa el PIN de Administrador (1234) para realizar esta acción"
+        title="Autorización Exprés Requerida"
+        description="Solicita al Administrador su PIN de 4 dígitos para autorizar esta acción sin cerrar tu sesión"
         onSuccess={() => {
           setShowAdminPinModal(false);
           if (actionAfterPin === 'colegio') {

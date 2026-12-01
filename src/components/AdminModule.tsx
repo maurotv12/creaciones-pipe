@@ -78,11 +78,18 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   const [tempStockMinimo, setTempStockMinimo] = useState('');
 
   // 4. Usuarios / Empleados
+  const { currentUser } = useAuth();
   const [showUsuarioModal, setShowUsuarioModal] = useState(false);
   const [editingUsuario, setEditingUsuario] = useState<Usuario | null>(null);
   const [usuarioNombre, setUsuarioNombre] = useState('');
-  const [usuarioPin, setUsuarioPin] = useState('');
+  const [usuarioUsername, setUsuarioUsername] = useState('');
+  const [usuarioPassword, setUsuarioPassword] = useState('');
+  const [usuarioEmail, setUsuarioEmail] = useState('');
+  const [usuarioTelefono, setUsuarioTelefono] = useState('');
+  const [usuarioDocumento, setUsuarioDocumento] = useState('');
+  const [usuarioPin, setUsuarioPin] = useState('0000');
   const [usuarioRol, setUsuarioRol] = useState<'admin' | 'vendedor'>('vendedor');
+  const [savingUsuario, setSavingUsuario] = useState(false);
 
   // 5. Reimpresión de tickets
   const [ticketParaReimprimir, setTicketParaReimprimir] = useState<TicketData | null>(null);
@@ -284,43 +291,86 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   };
 
   // ==========================================
-  // LOGICA DE USUARIOS Y ROLES (PINs)
+  // LOGICA DE USUARIOS Y ROLES (REGISTRO INTERNO)
   // ==========================================
   const handleGuardarUsuario = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!usuarioNombre.trim() || usuarioPin.length !== 4) {
-      alert('El PIN debe contener exactamente 4 dígitos numéricos.');
+    if (!usuarioNombre.trim() || !usuarioUsername.trim()) {
+      alert('El nombre completo y el usuario de acceso son obligatorios.');
+      return;
+    }
+    if (!editingUsuario && usuarioPassword.length < 6) {
+      alert('La contraseña inicial debe tener al menos 6 caracteres.');
+      return;
+    }
+    if (editingUsuario && usuarioPassword.length > 0 && usuarioPassword.length < 6) {
+      alert('Si vas a cambiar la contraseña, debe tener al menos 6 caracteres.');
+      return;
+    }
+    if (usuarioPin && !/^\d{4}$/.test(usuarioPin)) {
+      alert('El PIN rápido debe contener exactamente 4 dígitos numéricos.');
       return;
     }
 
+    setSavingUsuario(true);
     try {
-      if (editingUsuario && editingUsuario.id !== 'default-admin' && editingUsuario.id !== 'default-vendedor') {
-        const { error } = await supabase
-          .from('usuarios')
-          .update({
-            nombre: usuarioNombre.trim(),
-            pin: usuarioPin.trim(),
-            rol: usuarioRol,
-          })
-          .eq('id', editingUsuario.id);
-        if (error) throw error;
-      } else {
-        const { error } = await supabase.from('usuarios').insert({
-          nombre: usuarioNombre.trim(),
-          pin: usuarioPin.trim(),
-          rol: usuarioRol,
-          activo: true,
-        });
-        if (error) throw error;
+      const payload: Record<string, any> = {
+        nombre: usuarioNombre.trim(),
+        username: usuarioUsername.trim().toLowerCase(),
+        rol: usuarioRol,
+        email: usuarioEmail.trim() || null,
+        telefono: usuarioTelefono.trim() || null,
+        documento: usuarioDocumento.trim() || null,
+        pin: usuarioPin.trim() || '0000',
+      };
+
+      if (usuarioPassword.length > 0) {
+        payload.password = usuarioPassword;
+      }
+
+      const method = editingUsuario ? 'PATCH' : 'POST';
+      if (editingUsuario) payload.id = editingUsuario.id;
+
+      const res = await fetch('/api/usuarios', {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || 'Error guardando empleado.');
       }
 
       setShowUsuarioModal(false);
       setEditingUsuario(null);
       setUsuarioNombre('');
-      setUsuarioPin('');
-      reloadUsuarios();
+      setUsuarioUsername('');
+      setUsuarioPassword('');
+      setUsuarioEmail('');
+      setUsuarioTelefono('');
+      setUsuarioDocumento('');
+      setUsuarioPin('0000');
+      await reloadUsuarios();
     } catch (err: any) {
       alert('Error guardando usuario: ' + err.message);
+    } finally {
+      setSavingUsuario(false);
+    }
+  };
+
+  const handleToggleUsuarioActivo = async (u: Usuario) => {
+    try {
+      const res = await fetch('/api/usuarios', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: u.id, activo: !u.activo }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'No se pudo cambiar el estado');
+      await reloadUsuarios();
+    } catch (err: any) {
+      alert(err.message);
     }
   };
 
@@ -497,7 +547,12 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                     return (
                       <tr key={v.id} className="hover:bg-slate-50 transition-colors">
                         <td className="py-2.5 px-3 font-medium text-slate-800 whitespace-nowrap">
-                          {formatDateTime(v.created_at)}
+                          <div>{formatDateTime(v.created_at)}</div>
+                          {v.vendedor_nombre && (
+                            <span className="text-[10px] font-semibold text-blue-600 block">
+                              Vendedor: {v.vendedor_nombre}
+                            </span>
+                          )}
                         </td>
                         <td className="py-2.5 px-3">
                           <div className="font-semibold text-slate-800">
@@ -550,6 +605,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                                 fecha: v.created_at,
                                 clienteNombre: v.cliente_nombre || undefined,
                                 clienteTelefono: v.cliente_telefono || undefined,
+                                vendedorNombre: v.vendedor_nombre || undefined,
                                 metodoPago: v.metodo_pago,
                                 total: v.total,
                                 montoRecibido: v.monto_recibido || v.total,
@@ -874,67 +930,125 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       )}
 
       {/* ========================================================= */}
-      {/* 5. SUB-PESTAÑA: PERSONAL & PINs                           */}
+      {/* 5. SUB-PESTAÑA: PERSONAL & CREDENCIALES                   */}
       {/* ========================================================= */}
       {activeSubTab === 'usuarios' && (
         <div className="space-y-4">
-          <div className="flex justify-between items-center bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
             <div>
-              <h3 className="text-sm font-bold text-slate-800">Gestión de Personal & Claves PIN</h3>
-              <p className="text-xs text-slate-500">Crea cajeros/vendedores y define sus PINs de acceso de 4 dígitos.</p>
+              <h3 className="text-sm font-bold text-slate-800">Registro Interno de Personal & Credenciales</h3>
+              <p className="text-xs text-slate-500">
+                Crea cuentas de empleados con usuario, contraseña, rol y PIN rápido para autorizaciones.
+              </p>
             </div>
             <button
               onClick={() => {
                 setEditingUsuario(null);
                 setUsuarioNombre('');
-                setUsuarioPin('');
+                setUsuarioUsername('');
+                setUsuarioPassword('');
+                setUsuarioEmail('');
+                setUsuarioTelefono('');
+                setUsuarioDocumento('');
+                setUsuarioPin('0000');
                 setUsuarioRol('vendedor');
                 setShowUsuarioModal(true);
               }}
-              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-500/20 flex items-center gap-1.5"
+              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md shadow-blue-500/20 flex items-center gap-1.5 self-start sm:self-auto"
             >
               <Plus className="w-4 h-4" />
-              <span>+ Nuevo Usuario</span>
+              <span>Registrar Empleado</span>
             </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {usuarios.map((u) => (
-              <div key={u.id} className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-                <div className="flex items-start justify-between">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-slate-100 flex items-center justify-center text-slate-700 font-bold">
-                      {u.nombre.charAt(0)}
+              <div
+                key={u.id}
+                className={`bg-white p-5 rounded-2xl border shadow-sm space-y-3 transition-opacity ${
+                  u.activo ? 'border-slate-200' : 'border-rose-200 bg-rose-50/30 opacity-75'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold shrink-0 ${
+                        u.rol === 'admin'
+                          ? 'bg-blue-100 text-blue-700'
+                          : 'bg-emerald-100 text-emerald-700'
+                      }`}
+                    >
+                      {u.nombre.charAt(0).toUpperCase()}
                     </div>
-                    <div>
-                      <h4 className="font-bold text-sm text-slate-900">{u.nombre}</h4>
-                      <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                        u.rol === 'admin' ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'
-                      }`}>
-                        {u.rol}
-                      </span>
+                    <div className="min-w-0">
+                      <h4 className="font-bold text-sm text-slate-900 truncate">{u.nombre}</h4>
+                      <p className="text-[11px] font-mono text-slate-500 truncate">
+                        @{u.username || 'sin-usuario'}
+                      </p>
+                      <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                        <span
+                          className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${
+                            u.rol === 'admin' ? 'bg-blue-100 text-blue-800' : 'bg-emerald-100 text-emerald-800'
+                          }`}
+                        >
+                          {u.rol}
+                        </span>
+                        {!u.activo && (
+                          <span className="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full uppercase bg-rose-100 text-rose-700">
+                            Inactivo
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
-                  <div className="text-right">
-                    <span className="text-xs font-mono font-bold bg-slate-100 px-2 py-1 rounded-md text-slate-700">
-                      PIN: {u.pin}
+                  {u.rol === 'admin' && (
+                    <span className="text-[10px] font-mono font-bold bg-slate-100 px-2 py-1 rounded-md text-slate-700 shrink-0">
+                      PIN: {u.pin || '----'}
                     </span>
-                  </div>
+                  )}
                 </div>
 
-                <div className="pt-2 border-t border-slate-100 flex justify-end gap-1">
+                {(u.email || u.telefono || u.documento) && (
+                  <div className="text-[11px] text-slate-500 space-y-0.5 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+                    {u.telefono && <p>📞 {u.telefono}</p>}
+                    {u.email && <p className="truncate">✉️ {u.email}</p>}
+                    {u.documento && <p>🪪 CC: {u.documento}</p>}
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-slate-100 flex justify-between items-center gap-1">
+                  {u.id !== currentUser?.id ? (
+                    <button
+                      onClick={() => handleToggleUsuarioActivo(u)}
+                      className={`px-2.5 py-1 text-xs rounded-lg font-semibold ${
+                        u.activo
+                          ? 'text-rose-600 hover:bg-rose-50'
+                          : 'text-emerald-600 hover:bg-emerald-50'
+                      }`}
+                    >
+                      {u.activo ? 'Desactivar' : 'Reactivar'}
+                    </button>
+                  ) : (
+                    <span className="text-[10px] font-bold text-blue-600">Sesión actual</span>
+                  )}
+
                   <button
                     onClick={() => {
                       setEditingUsuario(u);
                       setUsuarioNombre(u.nombre);
-                      setUsuarioPin(u.pin);
+                      setUsuarioUsername(u.username || '');
+                      setUsuarioPassword('');
+                      setUsuarioEmail(u.email || '');
+                      setUsuarioTelefono(u.telefono || '');
+                      setUsuarioDocumento(u.documento || '');
+                      setUsuarioPin(u.pin || '0000');
                       setUsuarioRol(u.rol);
                       setShowUsuarioModal(true);
                     }}
                     className="px-2.5 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded-lg font-semibold flex items-center gap-1"
                   >
                     <Edit2 className="w-3.5 h-3.5" />
-                    <span>Cambiar PIN</span>
+                    <span>Editar / Clave</span>
                   </button>
                 </div>
               </div>
@@ -1045,61 +1159,153 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
         </div>
       )}
 
-      {/* Modal Usuario */}
+      {/* Modal Usuario / Registro Interno de Empleado */}
       {showUsuarioModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full p-6 border border-slate-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border border-slate-200 my-auto">
             <h3 className="text-base font-bold text-slate-900 mb-1">
-              {editingUsuario ? 'Modificar Empleado / PIN' : 'Nuevo Usuario / Empleado'}
+              {editingUsuario ? 'Editar Empleado & Credenciales' : 'Registrar Nuevo Empleado'}
             </h3>
-            <form onSubmit={handleGuardarUsuario} className="space-y-3 mt-3">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Nombre Completo:</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Ej: Camilo Vendedor"
-                  value={usuarioNombre}
-                  onChange={(e) => setUsuarioNombre(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold"
-                />
+            <p className="text-xs text-slate-500">
+              {editingUsuario
+                ? 'Actualiza los datos, rol o asigna una nueva contraseña.'
+                : 'Solo el Administrador puede crear accesos internos para el equipo.'}
+            </p>
+
+            <form onSubmit={handleGuardarUsuario} className="space-y-3 mt-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    Nombre Completo *:
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ej: Laura Gómez"
+                    value={usuarioNombre}
+                    onChange={(e) => setUsuarioNombre(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    Usuario de Login *:
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    autoCapitalize="none"
+                    placeholder="Ej: laura"
+                    value={usuarioUsername}
+                    onChange={(e) => setUsuarioUsername(e.target.value.toLowerCase().replace(/\s+/g, ''))}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold font-mono"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">PIN de 4 Dígitos:</label>
-                <input
-                  type="text"
-                  maxLength={4}
-                  required
-                  placeholder="Ej: 5678"
-                  value={usuarioPin}
-                  onChange={(e) => setUsuarioPin(e.target.value.replace(/\D/g, ''))}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-center text-lg font-mono font-bold tracking-widest"
-                />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    {editingUsuario ? 'Nueva Contraseña (opcional):' : 'Contraseña Inicial *:'}
+                  </label>
+                  <input
+                    type="password"
+                    required={!editingUsuario}
+                    minLength={6}
+                    placeholder={editingUsuario ? 'Dejar vacío para no cambiar' : 'Mín. 6 caracteres'}
+                    value={usuarioPassword}
+                    onChange={(e) => setUsuarioPassword(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    Rol / Permisos *:
+                  </label>
+                  <select
+                    value={usuarioRol}
+                    onChange={(e) => setUsuarioRol(e.target.value as any)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold"
+                  >
+                    <option value="vendedor">Vendedor (Mostrador / Su Caja / Confección)</option>
+                    <option value="admin">Administrador (Acceso Total & Precios)</option>
+                  </select>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">Rol / Permisos:</label>
-                <select
-                  value={usuarioRol}
-                  onChange={(e) => setUsuarioRol(e.target.value as any)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold"
-                >
-                  <option value="vendedor">Vendedor (Solo Mostrador / POS / Confección)</option>
-                  <option value="admin">Administrador (Acceso Total & Precios)</option>
-                </select>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    Correo (opcional):
+                  </label>
+                  <input
+                    type="email"
+                    placeholder="empleado@correo.com"
+                    value={usuarioEmail}
+                    onChange={(e) => setUsuarioEmail(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    Teléfono / WhatsApp (opc.):
+                  </label>
+                  <input
+                    type="tel"
+                    placeholder="Ej: 3001234567"
+                    value={usuarioTelefono}
+                    onChange={(e) => setUsuarioTelefono(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                  />
+                </div>
               </div>
-              <div className="flex gap-2 pt-2">
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    Cédula / Documento (opc.):
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ej: 1144..."
+                    value={usuarioDocumento}
+                    onChange={(e) => setUsuarioDocumento(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    PIN Exprés (4 dígitos):
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={4}
+                    placeholder="Ej: 1234"
+                    value={usuarioPin}
+                    onChange={(e) => setUsuarioPin(e.target.value.replace(/\D/g, ''))}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-center text-sm font-mono font-bold tracking-widest"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-3">
                 <button
                   type="button"
                   onClick={() => setShowUsuarioModal(false)}
-                  className="flex-1 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-600"
+                  className="flex-1 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20"
+                  disabled={savingUsuario}
+                  className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20 disabled:opacity-60"
                 >
-                  Guardar
+                  {savingUsuario ? 'Guardando...' : 'Guardar Empleado'}
                 </button>
               </div>
             </form>

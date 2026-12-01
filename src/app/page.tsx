@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { ShieldAlert, Lock, ShoppingCart } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { ShieldAlert } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { SesionCaja, ConfiguracionNegocio } from '@/lib/types';
 import { AuthProvider, useAuth } from '@/lib/authContext';
+import { LoginScreen } from '@/components/LoginScreen';
 import { Navbar } from '@/components/Navbar';
 import { POSModule } from '@/components/POSModule';
 import { InventarioModule } from '@/components/InventarioModule';
@@ -13,41 +14,25 @@ import { CajaModule } from '@/components/CajaModule';
 import { ConfiguracionModule } from '@/components/ConfiguracionModule';
 import { AdminModule } from '@/components/AdminModule';
 import { VentasModule } from '@/components/VentasModule';
-import { PinLoginModal } from '@/components/PinLoginModal';
 
 function AppContent() {
-  const { currentUser, isAdmin } = useAuth();
+  const { currentUser, isAdmin, authLoading } = useAuth();
   const [currentTab, setCurrentTab] = useState<string>('pos');
   const [sesionActiva, setSesionActiva] = useState<SesionCaja | null>(null);
+  const [cajasAbiertas, setCajasAbiertas] = useState<SesionCaja[]>([]);
   const [config, setConfig] = useState<ConfiguracionNegocio | null>(null);
-  const [loadingInitial, setLoadingInitial] = useState(true);
-  const [showAdminPinModal, setShowAdminPinModal] = useState(false);
+  const [loadingInitial, setLoadingInitial] = useState(false);
   const [dbOffline, setDbOffline] = useState(false);
 
-  useEffect(() => {
-    // Timeout de seguridad: Si la base de datos tarda más de 2.5s, no bloquear la pantalla
-    const safetyTimeout = setTimeout(() => {
-      setLoadingInitial(false);
-    }, 2500);
+  const loadGlobalState = useCallback(async (userId?: string) => {
+    const targetUserId = userId || currentUser?.id;
+    if (!targetUserId) return;
 
-    loadGlobalState();
-
-    return () => clearTimeout(safetyTimeout);
-  }, []);
-
-  // Blindaje: Si el usuario activo no es admin y está en la pestaña admin, redirigir a pos
-  useEffect(() => {
-    if (!isAdmin && currentTab === 'admin') {
-      setCurrentTab('pos');
-    }
-  }, [isAdmin, currentTab]);
-
-  const loadGlobalState = async () => {
+    setLoadingInitial(true);
     try {
       setDbOffline(false);
 
-      // Función con límite de tiempo para no congelar la carga
-      const fetchWithTimeout = async (promiseLike: any, timeoutMs = 2500): Promise<any> => {
+      const fetchWithTimeout = async (promiseLike: any, timeoutMs = 3000): Promise<any> => {
         let timer: any;
         const timeoutPromise = new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('Failed to fetch (timeout)')), timeoutMs);
@@ -59,27 +44,30 @@ function AppContent() {
         }
       };
 
-      // 1. Cargar turno de caja activo si existe
+      // 1. Cargar todas las cajas abiertas para soportar múltiples cajas simultáneas
       try {
-        const sesionRes: any = await fetchWithTimeout(
+        const cajasRes: any = await fetchWithTimeout(
           supabase
             .from('sesiones_caja')
             .select('*')
             .eq('estado', 'abierta')
             .order('fecha_apertura', { ascending: false })
-            .limit(1)
-            .maybeSingle()
         );
 
-        if (sesionRes?.error && (sesionRes.error.message?.includes('Failed to fetch') || sesionRes.error.message?.includes('fetch failed'))) {
+        if (
+          cajasRes?.error &&
+          (cajasRes.error.message?.includes('Failed to fetch') ||
+            cajasRes.error.message?.includes('fetch failed'))
+        ) {
           setDbOffline(true);
         }
 
-        if (sesionRes?.data) {
-          setSesionActiva(sesionRes.data as SesionCaja);
-        } else {
-          setSesionActiva(null);
-        }
+        const abiertas: SesionCaja[] = (cajasRes?.data as SesionCaja[]) || [];
+        setCajasAbiertas(abiertas);
+
+        // Buscar la caja abierta que pertenece al usuario actualmente logueado
+        const miCaja = abiertas.find((c) => c.usuario_id === targetUserId) || null;
+        setSesionActiva(miCaja);
       } catch (e: any) {
         console.warn('Aviso al cargar sesiones_caja:', e?.message);
         if (e?.message?.includes('Failed to fetch') || e?.message?.includes('timeout')) {
@@ -111,8 +99,49 @@ function AppContent() {
     } finally {
       setLoadingInitial(false);
     }
-  };
+  }, [currentUser?.id]);
 
+  // Cargar datos globales cuando el usuario inicia sesión
+  useEffect(() => {
+    if (currentUser?.id) {
+      setCurrentTab('pos');
+      const safetyTimeout = setTimeout(() => {
+        setLoadingInitial(false);
+      }, 2500);
+      loadGlobalState(currentUser.id);
+      return () => clearTimeout(safetyTimeout);
+    } else {
+      setSesionActiva(null);
+      setCajasAbiertas([]);
+      setLoadingInitial(false);
+    }
+  }, [currentUser?.id, loadGlobalState]);
+
+  // Blindaje: Si el usuario activo no es admin y está en la pestaña admin, redirigir a pos
+  useEffect(() => {
+    if (!isAdmin && currentTab === 'admin') {
+      setCurrentTab('pos');
+    }
+  }, [isAdmin, currentTab]);
+
+  // 1. Verificando cookie de sesión
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="text-center space-y-3 bg-white p-8 rounded-3xl border border-slate-200 shadow-sm">
+          <div className="inline-block animate-spin rounded-full h-10 w-10 border-4 border-blue-600 border-t-transparent" />
+          <p className="text-sm font-bold text-slate-800">Verificando sesión...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Bloqueo inicial obligatorio hasta que el empleado o admin inicie sesión
+  if (!currentUser) {
+    return <LoginScreen />;
+  }
+
+  // 3. Carga rápida del estado del usuario logueado
   if (loadingInitial) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
@@ -120,7 +149,7 @@ function AppContent() {
           <div className="inline-block animate-spin rounded-full h-10 w-10 border-4 border-blue-600 border-t-transparent" />
           <div>
             <h2 className="text-base font-bold text-slate-900">Iniciando Creaciones Pipe...</h2>
-            <p className="text-xs text-slate-500 mt-1">Conectando con la base de datos...</p>
+            <p className="text-xs text-slate-500 mt-1">Cargando tu turno de caja y configuración...</p>
           </div>
           <button
             type="button"
@@ -136,7 +165,6 @@ function AppContent() {
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col selection:bg-blue-600 selection:text-white">
-      {/* Barra de navegación con roles y PIN */}
       <Navbar
         currentTab={currentTab}
         setCurrentTab={setCurrentTab}
@@ -181,6 +209,7 @@ function AppContent() {
         {currentTab === 'pos' && (
           <POSModule
             sesionActiva={sesionActiva}
+            cajasAbiertas={cajasAbiertas}
             config={config}
             onOpenCajaTab={() => setCurrentTab('caja')}
           />
@@ -189,7 +218,7 @@ function AppContent() {
         {currentTab === 'ventas' && (
           <VentasModule
             config={config}
-            onRefreshData={loadGlobalState}
+            onRefreshData={() => loadGlobalState(currentUser.id)}
           />
         )}
 
@@ -202,17 +231,17 @@ function AppContent() {
         {currentTab === 'caja' && (
           <CajaModule
             sesionActiva={sesionActiva}
+            cajasAbiertas={cajasAbiertas}
             config={config}
-            onRefreshSesion={loadGlobalState}
+            onRefreshSesion={() => loadGlobalState(currentUser.id)}
           />
         )}
 
-        {/* Protección de Ruta: Solo Administrador */}
         {currentTab === 'admin' && (
           isAdmin ? (
             <AdminModule
               config={config}
-              onRefreshData={loadGlobalState}
+              onRefreshData={() => loadGlobalState(currentUser.id)}
             />
           ) : (
             <div className="max-w-md mx-auto my-16 p-8 bg-white rounded-3xl border border-rose-200 shadow-sm text-center space-y-4">
@@ -221,22 +250,14 @@ function AppContent() {
               </div>
               <h3 className="text-lg font-bold text-slate-900">Acceso Exclusivo de Administrador</h3>
               <p className="text-xs text-slate-500 leading-relaxed">
-                Has iniciado sesión como <strong className="text-slate-800">{currentUser?.nombre || 'Vendedor'}</strong>. El módulo administrativo contiene métricas financieras confidenciales y modificación de precios de la empresa.
+                Has iniciado sesión como <strong className="text-slate-800">{currentUser.nombre}</strong>. Cierra sesión e ingresa con una cuenta de Administrador para ver este módulo.
               </p>
-              <div className="flex gap-2 pt-2">
-                <button
-                  onClick={() => setCurrentTab('pos')}
-                  className="flex-1 py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors"
-                >
-                  Volver a Caja POS
-                </button>
-                <button
-                  onClick={() => setShowAdminPinModal(true)}
-                  className="flex-1 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20 transition-all"
-                >
-                  Ingresar como Admin
-                </button>
-              </div>
+              <button
+                onClick={() => setCurrentTab('pos')}
+                className="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-colors"
+              >
+                Volver a Caja POS
+              </button>
             </div>
           )
         )}
@@ -244,23 +265,10 @@ function AppContent() {
         {currentTab === 'configuracion' && (
           <ConfiguracionModule
             config={config}
-            onRefreshConfig={loadGlobalState}
+            onRefreshConfig={() => loadGlobalState(currentUser.id)}
           />
         )}
       </main>
-
-      {/* Modal para elevar privilegios si un vendedor intenta entrar */}
-      <PinLoginModal
-        isOpen={showAdminPinModal}
-        onClose={() => setShowAdminPinModal(false)}
-        requiredRole="admin"
-        title="Ingresar como Administrador"
-        description="Ingresa el PIN de Administrador (1234) para desbloquear este módulo"
-        onSuccess={() => {
-          setShowAdminPinModal(false);
-          setCurrentTab('admin');
-        }}
-      />
     </div>
   );
 }

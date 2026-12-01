@@ -1,120 +1,231 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { supabase } from './supabase';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { Usuario } from './types';
+
+const INACTIVITY_LIMIT_MS = 2 * 60 * 60 * 1000; // 2 horas
+const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000; // Renovar cookie cada 5 min si hay actividad
 
 interface AuthContextType {
   currentUser: Usuario | null;
   usuarios: Usuario[];
-  loginWithPin: (pin: string, userId?: string) => Promise<{ success: boolean; message?: string }>;
-  logout: () => void;
+  authLoading: boolean;
+  sessionNotice: string | null;
+  clearSessionNotice: () => void;
+  login: (username: string, password: string) => Promise<{ success: boolean; message?: string }>;
+  logout: (reason?: string) => Promise<void>;
+  verifyExpressPin: (
+    pin: string,
+    userId?: string,
+    requiredRole?: 'admin' | 'vendedor'
+  ) => Promise<{ success: boolean; authorizedUser?: Usuario; message?: string }>;
   isAdmin: boolean;
   reloadUsuarios: () => Promise<void>;
-  setCurrentUser: (user: Usuario | null) => void;
 }
-
-const DEFAULT_USERS: Usuario[] = [
-  {
-    id: 'default-admin',
-    nombre: 'Administrador Pipe',
-    pin: '1234',
-    rol: 'admin',
-    activo: true,
-  },
-  {
-    id: 'default-vendedor',
-    nombre: 'Vendedor Mostrador',
-    pin: '0000',
-    rol: 'vendedor',
-    activo: true,
-  },
-];
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [currentUser, setCurrentUser] = useState<Usuario | null>(null);
-  const [usuarios, setUsuarios] = useState<Usuario[]>(DEFAULT_USERS);
-  const [loading, setLoading] = useState(true);
+  const [usuarios, setUsuarios] = useState<Usuario[]>([]);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadUsuarios();
-  }, []);
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastHeartbeatRef = useRef<number>(Date.now());
 
-  const loadUsuarios = async () => {
+  const reloadUsuarios = useCallback(async () => {
     try {
-      const { data, error } = await supabase
-        .from('usuarios')
-        .select('*')
-        .eq('activo', true)
-        .order('rol');
-
-      if (!error && data && data.length > 0) {
-        setUsuarios(data as Usuario[]);
-        // Restaurar sesión guardada o usar el primer usuario
-        const savedUserId = typeof window !== 'undefined' ? localStorage.getItem('pipe_user_id') : null;
-        const matched = (data as Usuario[]).find((u) => u.id === savedUserId);
-        if (matched) {
-          setCurrentUser(matched);
-        } else {
-          // Por defecto iniciar como vendedor para mayor seguridad
-          const defaultVend = (data as Usuario[]).find((u) => u.rol === 'vendedor') || (data as Usuario[])[0];
-          setCurrentUser(defaultVend);
+      const res = await fetch('/api/usuarios', { cache: 'no-store' });
+      if (res.ok) {
+        const json = await res.json();
+        if (Array.isArray(json.usuarios)) {
+          setUsuarios(json.usuarios as Usuario[]);
         }
-      } else {
-        // Fallback a usuarios locales por defecto si la tabla aún no se ha creado en Supabase
-        setUsuarios(DEFAULT_USERS);
-        const savedUserId = typeof window !== 'undefined' ? localStorage.getItem('pipe_user_id') : null;
-        const matched = DEFAULT_USERS.find((u) => u.id === savedUserId) || DEFAULT_USERS[1];
-        setCurrentUser(matched);
       }
     } catch (err) {
-      console.warn('Usando usuarios por defecto:', err);
-      setUsuarios(DEFAULT_USERS);
-      setCurrentUser(DEFAULT_USERS[1]);
-    } finally {
-      setLoading(false);
+      console.warn('No se pudo cargar lista de empleados:', err);
+    }
+  }, []);
+
+  const logout = useCallback(async (reason?: string) => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignorar si no hay red; limpiar estado local igualmente
+    }
+    setCurrentUser(null);
+    setUsuarios([]);
+    if (reason) {
+      setSessionNotice(reason);
+    }
+  }, []);
+
+  // Restaurar sesión activa desde cookie HttpOnly al iniciar
+  useEffect(() => {
+    let active = true;
+    const initSession = async () => {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 4000);
+
+        const res = await fetch('/api/auth/session', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+
+        if (!active) return;
+        const json = await res.json();
+
+        if (json.user) {
+          setCurrentUser(json.user as Usuario);
+          lastActivityRef.current = Date.now();
+          lastHeartbeatRef.current = Date.now();
+          await reloadUsuarios();
+        } else {
+          setCurrentUser(null);
+          if (json.expired) {
+            setSessionNotice('Tu sesión expiró automáticamente tras 2 horas de inactividad. Ingresa nuevamente.');
+          }
+        }
+      } catch {
+        if (active) setCurrentUser(null);
+      } finally {
+        if (active) setAuthLoading(false);
+      }
+    };
+
+    initSession();
+    return () => {
+      active = false;
+    };
+  }, [reloadUsuarios]);
+
+  // Control de inactividad de 2 horas y heartbeat de actividad
+  useEffect(() => {
+    if (!currentUser) return;
+
+    const registerActivity = () => {
+      const now = Date.now();
+      lastActivityRef.current = now;
+
+      if (now - lastHeartbeatRef.current >= HEARTBEAT_INTERVAL_MS) {
+        lastHeartbeatRef.current = now;
+        fetch('/api/auth/session', { method: 'POST' })
+          .then((r) => r.json())
+          .then((data) => {
+            if (!data.user && data.expired) {
+              logout('Tu sesión se cerró automáticamente tras 2 horas de inactividad.');
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
+    const events = ['mousedown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, registerActivity, { passive: true }));
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        const now = Date.now();
+        if (now - lastActivityRef.current >= INACTIVITY_LIMIT_MS) {
+          logout('Tu sesión se cerró automáticamente tras 2 horas sin actividad.');
+        } else {
+          // Verificar que la cookie siga vigente en el servidor
+          fetch('/api/auth/session', { cache: 'no-store' })
+            .then((r) => r.json())
+            .then((data) => {
+              if (!data.user) {
+                logout(
+                  data.expired
+                    ? 'Tu sesión expiró automáticamente tras 2 horas de inactividad.'
+                    : undefined
+                );
+              }
+            })
+            .catch(() => {});
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    // Chequeo periódico cada 60 segundos por si la pestaña queda abierta sin uso
+    const idleInterval = setInterval(() => {
+      if (Date.now() - lastActivityRef.current >= INACTIVITY_LIMIT_MS) {
+        logout('Tu sesión se cerró automáticamente tras 2 horas de inactividad.');
+      }
+    }, 60 * 1000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, registerActivity));
+      document.removeEventListener('visibilitychange', handleVisibility);
+      clearInterval(idleInterval);
+    };
+  }, [currentUser, logout]);
+
+  const login = async (
+    username: string,
+    password: string
+  ): Promise<{ success: boolean; message?: string }> => {
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      });
+
+      const json = await res.json();
+      if (!res.ok || !json.user) {
+        return {
+          success: false,
+          message: json.error || 'Usuario o contraseña incorrectos.',
+        };
+      }
+
+      setSessionNotice(null);
+      setCurrentUser(json.user as Usuario);
+      lastActivityRef.current = Date.now();
+      lastHeartbeatRef.current = Date.now();
+      await reloadUsuarios();
+      return { success: true };
+    } catch {
+      return {
+        success: false,
+        message: 'Error de conexión con el servidor. Verifica tu internet o Supabase.',
+      };
     }
   };
 
-  const loginWithPin = async (pin: string, userId?: string): Promise<{ success: boolean; message?: string }> => {
-    let targetUser: Usuario | undefined;
+  const verifyExpressPin = async (
+    pin: string,
+    userId?: string,
+    requiredRole: 'admin' | 'vendedor' = 'admin'
+  ): Promise<{ success: boolean; authorizedUser?: Usuario; message?: string }> => {
+    try {
+      const res = await fetch('/api/auth/verify-pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin, userId, requiredRole }),
+      });
 
-    if (userId) {
-      targetUser = usuarios.find((u) => u.id === userId);
-    } else {
-      targetUser = usuarios.find((u) => u.pin === pin);
-    }
-
-    if (!targetUser) {
-      return { success: false, message: 'Usuario no encontrado' };
-    }
-
-    if (targetUser.pin !== pin) {
-      return { success: false, message: 'PIN incorrecto. Intenta de nuevo.' };
-    }
-
-    setCurrentUser(targetUser);
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('pipe_user_id', targetUser.id);
-    }
-    return { success: true };
-  };
-
-  const logout = () => {
-    // Alternar al vendedor por defecto o requerir PIN
-    const vendedor = usuarios.find((u) => u.rol === 'vendedor') || usuarios[0];
-    if (vendedor) {
-      setCurrentUser(vendedor);
-      if (typeof window !== 'undefined') {
-        localStorage.setItem('pipe_user_id', vendedor.id);
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        return {
+          success: false,
+          message: json.message || 'PIN incorrecto.',
+        };
       }
-    } else {
-      setCurrentUser(null);
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem('pipe_user_id');
-      }
+
+      return {
+        success: true,
+        authorizedUser: json.authorizedUser as Usuario,
+      };
+    } catch {
+      return {
+        success: false,
+        message: 'No se pudo verificar el PIN. Revisa tu conexión.',
+      };
     }
   };
 
@@ -125,11 +236,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         currentUser,
         usuarios,
-        loginWithPin,
+        authLoading,
+        sessionNotice,
+        clearSessionNotice: () => setSessionNotice(null),
+        login,
         logout,
+        verifyExpressPin,
         isAdmin,
-        reloadUsuarios: loadUsuarios,
-        setCurrentUser,
+        reloadUsuarios,
       }}
     >
       {children}
@@ -138,9 +252,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 };
 
 export const useAuth = () => {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth debe usarse dentro de un AuthProvider');
+  const ctx = useContext(AuthContext);
+  if (!ctx) {
+    throw new Error('useAuth must be used inside AuthProvider');
   }
-  return context;
+  return ctx;
 };

@@ -37,6 +37,8 @@ export interface Producto {
 
 export interface SesionCaja {
   id: string;
+  usuario_id?: string | null;
+  usuario_nombre?: string | null;
   monto_apertura: number;
   monto_cierre?: number | null;
   monto_esperado?: number | null;
@@ -59,6 +61,9 @@ export interface MovimientoCaja {
 export interface Venta {
   id: string;
   sesion_caja_id?: string | null;
+  vendedor_id?: string | null;
+  vendedor_nombre?: string | null;
+  registrado_por_nombre?: string | null;
   cliente_nombre?: string | null;
   cliente_telefono?: string | null;
   metodo_pago: 'efectivo' | 'transferencia' | 'mixto';
@@ -125,7 +130,11 @@ export interface ConfiguracionNegocio {
 export interface Usuario {
   id: string;
   nombre: string;
-  pin: string;
+  username?: string;
+  email?: string | null;
+  telefono?: string | null;
+  documento?: string | null;
+  pin?: string | null;
   rol: 'admin' | 'vendedor';
   activo: boolean;
   created_at?: string;
