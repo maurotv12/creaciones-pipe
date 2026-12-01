@@ -64,6 +64,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Restaurar sesión activa desde cookie HttpOnly al iniciar
   useEffect(() => {
     let active = true;
+    const safetyTimer = setTimeout(() => {
+      if (active) setAuthLoading(false);
+    }, 3500);
+
     const initSession = async () => {
       try {
         const controller = new AbortController();
@@ -99,6 +103,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     initSession();
     return () => {
       active = false;
+      clearTimeout(safetyTimer);
     };
   }, [reloadUsuarios]);
 
