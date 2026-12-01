@@ -610,6 +610,12 @@ export const POSModule: React.FC<POSModuleProps> = ({
                           />
                         </div>
                       </div>
+
+                      {isAdmin && item.costoUnitario > 0 && item.precio - descUnitario < item.costoUnitario && (
+                        <p className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                          ⚠️ Aviso Admin: Precio neto ({formatCurrency(item.precio - descUnitario)}) inferior al costo ({formatCurrency(item.costoUnitario)}).
+                        </p>
+                      )}
                     </div>
                   );
                 })

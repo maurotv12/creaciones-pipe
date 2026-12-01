@@ -39,6 +39,8 @@ import {
 import { formatCurrency, formatDateTime, sortVariantes } from '@/lib/formatters';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
+import { BulkPriceEditor } from './BulkPriceEditor';
+import { AdminAnalyticsPanel } from './AdminAnalyticsPanel';
 
 interface AdminModuleProps {
   config: ConfiguracionNegocio | null;
@@ -92,8 +94,9 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   const [usuarioRol, setUsuarioRol] = useState<'admin' | 'vendedor'>('vendedor');
   const [savingUsuario, setSavingUsuario] = useState(false);
 
-  // 5. Reimpresión de tickets
+  // 5. Reimpresión de tickets y Cambio Masivo de Precios
   const [ticketParaReimprimir, setTicketParaReimprimir] = useState<TicketData | null>(null);
+  const [showBulkPriceModal, setShowBulkPriceModal] = useState(false);
 
   useEffect(() => {
     loadAllAdminData();
@@ -106,7 +109,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
         supabase.from('colegios').select('*').order('nombre'),
         supabase.from('categorias').select('*').order('nombre'),
         supabase.from('productos').select('*, colegios(*), categorias(*), variantes(*)').order('nombre'),
-        supabase.from('ventas').select('*, detalles_venta(*)').order('created_at', { ascending: false }).limit(50),
+        supabase.from('ventas').select('*, detalles_venta(*)').order('created_at', { ascending: false }).limit(500),
         supabase.from('pedidos_confeccion').select('*'),
       ]);
 
@@ -414,11 +417,12 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   // ==========================================
   // CALCULOS PARA EL DASHBOARD FINANCIERO
   // ==========================================
-  const totalVentasHistorico = ventas.reduce((acc, v) => acc + v.total, 0);
-  const totalVentasEfectivo = ventas
+  const ventasValidas = ventas.filter((v) => v.estado !== 'anulada');
+  const totalVentasHistorico = ventasValidas.reduce((acc, v) => acc + v.total, 0);
+  const totalVentasEfectivo = ventasValidas
     .filter((v) => v.metodo_pago === 'efectivo' || v.metodo_pago === 'mixto')
     .reduce((acc, v) => acc + v.total, 0);
-  const totalVentasTransferencia = ventas
+  const totalVentasTransferencia = ventasValidas
     .filter((v) => v.metodo_pago === 'transferencia')
     .reduce((acc, v) => acc + v.total, 0);
 
@@ -578,6 +582,9 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
 
           </div>
 
+          {/* Panel Avanzado de Rentabilidad, Descuentos, Vendedores y Rotación */}
+          <AdminAnalyticsPanel productos={productos} ventas={ventas} />
+
           {/* Historial de Ventas con Reimpresión de Tickets */}
           <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-4">
             <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
@@ -708,7 +715,25 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       {/* ========================================================= */}
       {activeSubTab === 'precios' && (
         <div className="space-y-4">
-          
+          {/* Banner Cambio Masivo por Grupos */}
+          <div className="bg-gradient-to-r from-blue-600 to-indigo-600 text-white p-4 rounded-2xl shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold flex items-center gap-1.5">
+                <DollarSign className="w-4 h-4 text-emerald-300" />
+                <span>¿Aumento o ajuste general de precios?</span>
+              </h3>
+              <p className="text-xs text-blue-100 mt-0.5">
+                Aplica aumentos, disminuciones o precios fijos por colegio, categoría o tallas con vista previa.
+              </p>
+            </div>
+            <button
+              onClick={() => setShowBulkPriceModal(true)}
+              className="px-4 py-2.5 bg-white text-blue-700 hover:bg-blue-50 font-bold text-xs rounded-xl shadow-sm transition-colors whitespace-nowrap self-start sm:self-auto"
+            >
+              Cambio Masivo por Grupos →
+            </button>
+          </div>
+
           <div className="flex flex-col sm:flex-row gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
             <div className="sm:w-1/3">
               <select
@@ -1397,6 +1422,19 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
           onClose={() => setTicketParaReimprimir(null)}
         />
       )}
+
+      {/* Modal de Cambio Masivo de Precios por Grupos (Valor Fijo) */}
+      <BulkPriceEditor
+        isOpen={showBulkPriceModal}
+        onClose={() => setShowBulkPriceModal(false)}
+        colegios={colegios}
+        categorias={categorias}
+        productos={productos}
+        onSuccess={() => {
+          loadAllAdminData();
+          if (onRefreshData) onRefreshData();
+        }}
+      />
 
     </div>
   );
