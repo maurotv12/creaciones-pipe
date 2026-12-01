@@ -36,7 +36,7 @@ import {
   Usuario,
   ConfiguracionNegocio
 } from '@/lib/types';
-import { formatCurrency, formatDateTime } from '@/lib/formatters';
+import { formatCurrency, formatDateTime, sortVariantes } from '@/lib/formatters';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 
@@ -75,6 +75,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   const [selectedColegioPrecios, setSelectedColegioPrecios] = useState('todos');
   const [editingVarianteId, setEditingVarianteId] = useState<string | null>(null);
   const [tempPrecio, setTempPrecio] = useState('');
+  const [tempCosto, setTempCosto] = useState('');
   const [tempStockMinimo, setTempStockMinimo] = useState('');
 
   // 4. Usuarios / Empleados
@@ -111,7 +112,13 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
 
       if (colRes.data) setColegios(colRes.data);
       if (catRes.data) setCategorias(catRes.data);
-      if (prodRes.data) setProductos(prodRes.data as Producto[]);
+      if (prodRes.data) {
+        const sorted = (prodRes.data as Producto[]).map((p) => ({
+          ...p,
+          variantes: sortVariantes(p.variantes),
+        }));
+        setProductos(sorted);
+      }
       if (venRes.data) {
         const normalized = (venRes.data as any[]).map((v) => {
           const items: DetalleVenta[] = v.detalles_venta || v.detalles || [];
@@ -136,21 +143,35 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   // ==========================================
   const handleGuardarColegio = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!colegioNombre.trim()) return;
+    const nuevoNombre = colegioNombre.trim();
+    if (!nuevoNombre) return;
+
+    // Doble confirmación únicamente si se cambia el nombre de un colegio existente
+    if (editingColegio && nuevoNombre !== editingColegio.nombre) {
+      const primeraConf = confirm(
+        `Vas a cambiar el nombre del colegio:\n"${editingColegio.nombre}" → "${nuevoNombre}"\n\n¿Deseas continuar?`
+      );
+      if (!primeraConf) return;
+
+      const segundaConf = confirm(
+        `DOBLE CONFIRMACIÓN: Este cambio actualizará el nombre del colegio en todo el inventario y catálogo.\n\n¿Confirmas renombrar a "${nuevoNombre}"?`
+      );
+      if (!segundaConf) return;
+    }
 
     try {
       if (editingColegio) {
         const { error } = await supabase
           .from('colegios')
           .update({
-            nombre: colegioNombre.trim(),
+            nombre: nuevoNombre,
             contacto: colegioContacto.trim() || null,
           })
           .eq('id', editingColegio.id);
         if (error) throw error;
       } else {
         const { error } = await supabase.from('colegios').insert({
-          nombre: colegioNombre.trim(),
+          nombre: nuevoNombre,
           contacto: colegioContacto.trim() || null,
           activo: true,
         });
@@ -258,6 +279,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   // ==========================================
   const handleGuardarPrecioVariante = async (varianteId: string) => {
     const numPrecio = parseFloat(tempPrecio);
+    const numCosto = parseFloat(tempCosto);
     const numMin = parseInt(tempStockMinimo);
 
     if (isNaN(numPrecio) || numPrecio < 0) {
@@ -265,22 +287,37 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       return;
     }
 
+    const costoLimpio = isNaN(numCosto) || numCosto < 0 ? 0 : numCosto;
+
     try {
-      const { error } = await supabase
+      const updatePayload: any = {
+        precio: numPrecio,
+        costo_unitario: costoLimpio,
+        stock_minimo: isNaN(numMin) ? 2 : numMin,
+      };
+
+      let { error } = await supabase
         .from('variantes')
-        .update({
-          precio: numPrecio,
-          stock_minimo: isNaN(numMin) ? 2 : numMin,
-        })
+        .update(updatePayload)
         .eq('id', varianteId);
+
+      if (error && (error.message?.includes('costo_unitario') || error.code === 'PGRST204')) {
+        delete updatePayload.costo_unitario;
+        const retry = await supabase.from('variantes').update(updatePayload).eq('id', varianteId);
+        error = retry.error;
+      }
 
       if (error) throw error;
 
       setProductos((prev) =>
         prev.map((prod) => ({
           ...prod,
-          variantes: prod.variantes?.map((v) =>
-            v.id === varianteId ? { ...v, precio: numPrecio, stock_minimo: numMin || 2 } : v
+          variantes: sortVariantes(
+            prod.variantes?.map((v) =>
+              v.id === varianteId
+                ? { ...v, precio: numPrecio, costo_unitario: costoLimpio, stock_minimo: numMin || 2 }
+                : v
+            )
           ),
         }))
       );
@@ -385,10 +422,20 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
     .filter((v) => v.metodo_pago === 'transferencia')
     .reduce((acc, v) => acc + v.total, 0);
 
-  // Valor total del inventario en pesos (precio * stock)
+  // Valor total del inventario en pesos a precio de venta (vitrina)
   const valorizacionInventario = productos.reduce((acc, prod) => {
     const sub = prod.variantes?.reduce((s, v) => s + v.precio * v.stock, 0) || 0;
     return acc + sub;
+  }, 0);
+
+  // Capital real invertido en bodega según costo unitario registrado
+  const valorizacionCosto = productos.reduce((acc, prod) => {
+    const sub = prod.variantes?.reduce((s, v) => s + (Number(v.costo_unitario) || 0) * v.stock, 0) || 0;
+    return acc + sub;
+  }, 0);
+
+  const variantesSinCosto = productos.reduce((acc, prod) => {
+    return acc + (prod.variantes?.filter((v) => !v.costo_unitario || Number(v.costo_unitario) <= 0).length || 0);
   }, 0);
 
   // Total de prendas físicas en bodega
@@ -484,12 +531,23 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
 
             <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-1">
               <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
-                Valor Total Inventario
+                Inventario (Vitrina vs Costo)
               </span>
               <div className="text-2xl font-black text-emerald-800">
                 {formatCurrency(valorizacionInventario)}
               </div>
-              <p className="text-[11px] text-emerald-600 font-semibold">{totalPrendasFisicas} prendas listas en stock</p>
+              <p className="text-[11px] text-emerald-600 font-semibold">
+                {totalPrendasFisicas} prendas en stock
+              </p>
+              <div className="pt-1 border-t border-slate-100 text-[11px] flex justify-between text-slate-600">
+                <span>Costo registrado:</span>
+                <span className="font-bold text-slate-900">{formatCurrency(valorizacionCosto)}</span>
+              </div>
+              {variantesSinCosto > 0 && (
+                <p className="text-[10px] text-amber-600">
+                  {variantesSinCosto} tallas aún sin costo asignado
+                </p>
+              )}
             </div>
 
             <div className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-1">
@@ -705,6 +763,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                         <tr>
                           <th className="py-2 px-3">Talla</th>
                           <th className="py-2 px-3">Precio de Venta ($)</th>
+                          <th className="py-2 px-3">Costo Unit. ($)</th>
                           <th className="py-2 px-3">Stock Actual</th>
                           <th className="py-2 px-3">Alerta Mínimo</th>
                           <th className="py-2 px-3 text-right">Acción</th>
@@ -713,6 +772,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                       <tbody className="divide-y divide-slate-100">
                         {prod.variantes?.map((v) => {
                           const isEditing = editingVarianteId === v.id;
+                          const costoVal = Number(v.costo_unitario) || 0;
                           return (
                             <tr key={v.id} className="hover:bg-white transition-colors">
                               <td className="py-2 px-3 font-bold text-slate-800">{v.talla}</td>
@@ -727,6 +787,21 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                                   />
                                 ) : (
                                   <span className="font-bold text-slate-900">{formatCurrency(v.precio)}</span>
+                                )}
+                              </td>
+                              <td className="py-2 px-3">
+                                {isEditing ? (
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    value={tempCosto}
+                                    onChange={(e) => setTempCosto(e.target.value)}
+                                    className="w-24 px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-semibold"
+                                  />
+                                ) : costoVal > 0 ? (
+                                  <span className="text-slate-700 font-semibold">{formatCurrency(costoVal)}</span>
+                                ) : (
+                                  <span className="text-slate-400 italic text-[11px]">Sin costo</span>
                                 )}
                               </td>
                               <td className="py-2 px-3 font-semibold text-slate-700">{v.stock} disp.</td>
@@ -765,12 +840,13 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                                     onClick={() => {
                                       setEditingVarianteId(v.id);
                                       setTempPrecio(v.precio.toString());
+                                      setTempCosto((Number(v.costo_unitario) || 0).toString());
                                       setTempStockMinimo(v.stock_minimo.toString());
                                     }}
                                     className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg font-bold flex items-center gap-1 ml-auto text-[11px]"
                                   >
                                     <Edit2 className="w-3.5 h-3.5" />
-                                    <span>Modificar Precio</span>
+                                    <span>Modificar</span>
                                   </button>
                                 )}
                               </td>

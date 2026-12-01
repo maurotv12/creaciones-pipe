@@ -23,6 +23,7 @@ import {
 import { supabase } from '@/lib/supabase';
 import { Venta, DetalleVenta, ConfiguracionNegocio } from '@/lib/types';
 import { formatCurrency, formatDateTime } from '@/lib/formatters';
+import { registrarMovimientoInventario } from '@/lib/kardex';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 import { PinLoginModal } from './PinLoginModal';
@@ -203,14 +204,14 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
 
       if (ventaError) throw ventaError;
 
-      // 2. Devolver stock a cada variante de los productos vendidos
+      // 2. Devolver stock a cada variante de los productos vendidos y registrar en Kardex
       if (ventaParaAnular.detalles && ventaParaAnular.detalles.length > 0) {
         for (const item of ventaParaAnular.detalles) {
           if (item.variante_id) {
-            // Consultar stock actual
+            // Consultar stock actual y producto_id
             const { data: varianteData } = await supabase
               .from('variantes')
-              .select('stock')
+              .select('stock, producto_id')
               .eq('id', item.variante_id)
               .single();
 
@@ -220,6 +221,20 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                 .from('variantes')
                 .update({ stock: stockRestaurado })
                 .eq('id', item.variante_id);
+
+              await registrarMovimientoInventario({
+                varianteId: item.variante_id,
+                productoId: varianteData.producto_id,
+                productoNombre: item.nombre_producto,
+                talla: item.talla,
+                tipo: 'entrada_anulacion',
+                cantidad: item.cantidad,
+                stockAnterior: varianteData.stock,
+                stockNuevo: stockRestaurado,
+                motivo: `Anulación venta #${ventaParaAnular.id.slice(0, 8)}: ${motivoAnulacion.trim()}`,
+                usuarioId: currentUser?.id,
+                usuarioNombre: authorizedAdminName || currentUser?.nombre || 'Administrador',
+              });
             }
           }
         }

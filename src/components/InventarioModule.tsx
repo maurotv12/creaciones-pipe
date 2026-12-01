@@ -9,18 +9,168 @@ import {
   AlertTriangle,
   Edit2,
   Trash2,
-  Check,
   X,
-  Layers,
-  ChevronDown,
-  ChevronUp,
-  Lock
+  Lock,
+  History,
+  Scissors,
+  ShoppingBag,
+  Calculator,
+  ArrowUpCircle,
+  ArrowDownCircle,
+  SlidersHorizontal
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { Colegio, Categoria, Producto, Variante } from '@/lib/types';
-import { formatCurrency } from '@/lib/formatters';
+import { Colegio, Categoria, Producto, Variante, MovimientoInventario } from '@/lib/types';
+import { formatCurrency, formatDateTime, sortVariantes } from '@/lib/formatters';
+import { registrarMovimientoInventario } from '@/lib/kardex';
 import { useAuth } from '@/lib/authContext';
 import { PinLoginModal } from './PinLoginModal';
+
+interface AsistenteCostoProps {
+  tipoOrigen: 'confeccion_propia' | 'reventa';
+  onAplicarCosto: (costoTotal: number) => void;
+}
+
+const AsistenteCosto: React.FC<AsistenteCostoProps> = ({ tipoOrigen, onAplicarCosto }) => {
+  const [abierto, setAbierto] = useState(false);
+  const [tela, setTela] = useState('');
+  const [confeccion, setConfeccion] = useState('');
+  const [bordado, setBordado] = useState('');
+  const [insumos, setInsumos] = useState('');
+  const [compraProv, setCompraProv] = useState('');
+  const [flete, setFlete] = useState('');
+
+  const totalCalculado =
+    tipoOrigen === 'confeccion_propia'
+      ? (parseFloat(tela) || 0) +
+        (parseFloat(confeccion) || 0) +
+        (parseFloat(bordado) || 0) +
+        (parseFloat(insumos) || 0)
+      : (parseFloat(compraProv) || 0) + (parseFloat(flete) || 0);
+
+  return (
+    <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2.5">
+      <button
+        type="button"
+        onClick={() => setAbierto((v) => !v)}
+        className="w-full flex items-center justify-between text-xs font-bold text-indigo-800"
+      >
+        <span className="flex items-center gap-1.5">
+          <Calculator className="w-4 h-4 text-indigo-600" />
+          <span>
+            {tipoOrigen === 'confeccion_propia'
+              ? 'Guía de elementos de costo (Confección Propia)'
+              : 'Guía de costo (Reventa)'}
+          </span>
+        </span>
+        <span className="text-[10px] underline">{abierto ? 'Ocultar' : 'Calcular costo'}</span>
+      </button>
+
+      {abierto && (
+        <div className="space-y-2.5 pt-1 border-t border-indigo-200/70">
+          {tipoOrigen === 'confeccion_propia' ? (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Tela / Corte ($):
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Ej: 10000"
+                  value={tela}
+                  onChange={(e) => setTela(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Confección / Taller ($):
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Ej: 7000"
+                  value={confeccion}
+                  onChange={(e) => setConfeccion(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Bordado / Estampado ($):
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Ej: 2500"
+                  value={bordado}
+                  onChange={(e) => setBordado(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Insumos (hilo, botones, bolsa):
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Ej: 1500"
+                  value={insumos}
+                  onChange={(e) => setInsumos(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+                />
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Compra a proveedor ($):
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Ej: 18000"
+                  value={compraProv}
+                  onChange={(e) => setCompraProv(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                  Transporte / Empaque ($):
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  placeholder="Ej: 1000"
+                  value={flete}
+                  onChange={(e) => setFlete(e.target.value)}
+                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between pt-1">
+            <span className="text-xs font-bold text-indigo-900">
+              Suma: {formatCurrency(totalCalculado)}
+            </span>
+            <button
+              type="button"
+              onClick={() => onAplicarCosto(totalCalculado)}
+              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold rounded-lg transition-colors"
+            >
+              Aplicar al costo
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const InventarioModule: React.FC = () => {
   const [colegios, setColegios] = useState<Colegio[]>([]);
@@ -30,11 +180,11 @@ export const InventarioModule: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
 
-  const { isAdmin } = useAuth();
+  const { isAdmin, currentUser } = useAuth();
   const [showAdminPinModal, setShowAdminPinModal] = useState(false);
   const [actionAfterPin, setActionAfterPin] = useState<'colegio' | 'prenda' | null>(null);
 
-  // Modales
+  // Modales creación
   const [showNuevoColegioModal, setShowNuevoColegioModal] = useState(false);
   const [nuevoColegioNombre, setNuevoColegioNombre] = useState('');
   const [nuevoColegioContacto, setNuevoColegioContacto] = useState('');
@@ -44,21 +194,62 @@ export const InventarioModule: React.FC = () => {
   const [prodCategoriaId, setProdCategoriaId] = useState('');
   const [prodNombre, setProdNombre] = useState('');
   const [prodDescripcion, setProdDescripcion] = useState('');
-  
+  const [prodTipoOrigen, setProdTipoOrigen] = useState<'confeccion_propia' | 'reventa'>('confeccion_propia');
+
   // Tallas para el nuevo producto
   const [variantesForm, setVariantesForm] = useState<
-    { talla: string; precio: string; stock: string; stockMinimo: string }[]
+    { talla: string; precio: string; costo: string; stock: string; stockMinimo: string }[]
   >([
-    { talla: 'Talla 8', precio: '32000', stock: '5', stockMinimo: '2' },
-    { talla: 'Talla 10', precio: '34000', stock: '5', stockMinimo: '2' },
-    { talla: 'Talla 12', precio: '36000', stock: '5', stockMinimo: '2' },
+    { talla: 'Talla 8', precio: '32000', costo: '', stock: '5', stockMinimo: '2' },
+    { talla: 'Talla 10', precio: '34000', costo: '', stock: '5', stockMinimo: '2' },
+    { talla: 'Talla 12', precio: '36000', costo: '', stock: '5', stockMinimo: '2' },
   ]);
 
   // Modal para agregar talla a prenda existente
   const [selectedProductoForTalla, setSelectedProductoForTalla] = useState<Producto | null>(null);
   const [nuevaTallaNombre, setNuevaTallaNombre] = useState('');
   const [nuevaTallaPrecio, setNuevaTallaPrecio] = useState('');
+  const [nuevaTallaCosto, setNuevaTallaCosto] = useState('');
   const [nuevaTallaStock, setNuevaTallaStock] = useState('5');
+  const [nuevaTallaMinimo, setNuevaTallaMinimo] = useState('2');
+
+  // Modal editar prenda existente (Solo Admin, doble confirmación al cambiar colegio)
+  const [editingProducto, setEditingProducto] = useState<Producto | null>(null);
+  const [editProdNombre, setEditProdNombre] = useState('');
+  const [editProdDescripcion, setEditProdDescripcion] = useState('');
+  const [editProdColegioId, setEditProdColegioId] = useState('');
+  const [editProdCategoriaId, setEditProdCategoriaId] = useState('');
+  const [editProdTipoOrigen, setEditProdTipoOrigen] = useState<'confeccion_propia' | 'reventa'>('confeccion_propia');
+  const [confirmCambioColegio, setConfirmCambioColegio] = useState(false);
+  const [savingProductoEdit, setSavingProductoEdit] = useState(false);
+
+  // Modal editar talla existente (Solo Admin)
+  const [editingTallaTarget, setEditingTallaTarget] = useState<{
+    producto: Producto;
+    variante: Variante;
+  } | null>(null);
+  const [editTallaNombre, setEditTallaNombre] = useState('');
+  const [editTallaPrecio, setEditTallaPrecio] = useState('');
+  const [editTallaCosto, setEditTallaCosto] = useState('');
+  const [editTallaStockMinimo, setEditTallaStockMinimo] = useState('2');
+  const [savingTallaEdit, setSavingTallaEdit] = useState(false);
+
+  // Modal ajuste avanzado de stock: Sumar Lote o Fijar Conteo Exacto (Solo Admin)
+  const [stockModalTarget, setStockModalTarget] = useState<{
+    producto: Producto;
+    variante: Variante;
+  } | null>(null);
+  const [stockModo, setStockModo] = useState<'sumar' | 'fijar'>('sumar');
+  const [stockCantidadInput, setStockCantidadInput] = useState('');
+  const [stockMotivo, setStockMotivo] = useState('');
+  const [savingStock, setSavingStock] = useState(false);
+
+  // Modal Kardex / Historial de Movimientos (Solo Admin)
+  const [showKardexModal, setShowKardexModal] = useState(false);
+  const [movimientos, setMovimientos] = useState<MovimientoInventario[]>([]);
+  const [loadingKardex, setLoadingKardex] = useState(false);
+  const [kardexSearch, setKardexSearch] = useState('');
+  const [kardexTipoFiltro, setKardexTipoFiltro] = useState('todos');
 
   useEffect(() => {
     loadAll();
@@ -84,7 +275,11 @@ export const InventarioModule: React.FC = () => {
       if (colRes.data) setColegios(colRes.data);
       if (catRes.data) setCategorias(catRes.data);
       if (prodRes.data) {
-        setProductos(prodRes.data as Producto[]);
+        const sortedProds = (prodRes.data as Producto[]).map((p) => ({
+          ...p,
+          variantes: sortVariantes(p.variantes),
+        }));
+        setProductos(sortedProds);
         if (colRes.data && colRes.data.length > 0 && !prodColegioId) {
           setProdColegioId(colRes.data[0].id);
         }
@@ -96,6 +291,28 @@ export const InventarioModule: React.FC = () => {
       console.error('Error al cargar inventario:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadKardex = async () => {
+    setLoadingKardex(true);
+    try {
+      const { data, error } = await supabase
+        .from('movimientos_inventario')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(150);
+
+      if (error) {
+        console.warn('Error cargando Kardex:', error.message);
+        setMovimientos([]);
+      } else if (data) {
+        setMovimientos(data as MovimientoInventario[]);
+      }
+    } catch (err) {
+      console.error('Error en Kardex:', err);
+    } finally {
+      setLoadingKardex(false);
     }
   };
 
@@ -123,12 +340,7 @@ export const InventarioModule: React.FC = () => {
       if (err?.message?.includes('Failed to fetch') || err?.message?.includes('fetch failed')) {
         alert(
           '⚠️ No se pudo conectar con la base de datos de Supabase (Failed to fetch).\n\n' +
-          '¿Por qué ocurre esto?\n' +
-          'En el plan gratuito de Supabase, el proyecto se pausa automáticamente después de 7 días sin actividad.\n\n' +
-          'Cómo solucionarlo en 1 minuto:\n' +
-          '1. Entra a https://supabase.com/dashboard/project/pakaxnqxmxjxxywtetkz\n' +
-          '2. Haz clic en el botón "Restore project" (Restaurar proyecto).\n' +
-          '3. Espera ~1 minuto a que prenda y vuelve a intentarlo.'
+            'Verifica que tu proyecto en Supabase no esté en pausa.'
         );
       } else {
         alert('Error creando colegio: ' + err.message);
@@ -136,39 +348,277 @@ export const InventarioModule: React.FC = () => {
     }
   };
 
-  // Ajustar stock rápido (+1 o -1) - Solo Administrador
-  const handleAjustarStock = async (varianteId: string, nuevoStock: number) => {
+  // Ajustar stock rápido (+1 o -1) - Solo Administrador (con registro en Kardex y orden estable)
+  const handleAjustarStock = async (prod: Producto, variante: Variante, nuevoStock: number) => {
     if (!isAdmin) {
       alert('Acción restringida: Solo el Administrador puede modificar manualmente las cantidades de inventario.');
       return;
     }
-    if (nuevoStock < 0) return;
+    if (nuevoStock < 0 || nuevoStock === variante.stock) return;
+
     try {
       const { error } = await supabase
         .from('variantes')
         .update({ stock: nuevoStock })
-        .eq('id', varianteId);
+        .eq('id', variante.id);
 
       if (error) throw error;
 
+      const delta = nuevoStock - variante.stock;
+      await registrarMovimientoInventario({
+        varianteId: variante.id,
+        productoId: prod.id,
+        productoNombre: `${prod.nombre} (${prod.colegios?.nombre || 'General'})`,
+        talla: variante.talla,
+        tipo: 'ajuste_manual',
+        cantidad: delta,
+        stockAnterior: variante.stock,
+        stockNuevo: nuevoStock,
+        motivo: delta > 0 ? 'Ajuste rápido (+1)' : 'Ajuste rápido (-1)',
+        usuarioId: currentUser?.id,
+        usuarioNombre: currentUser?.nombre || 'Administrador',
+      });
+
       setProductos((prev) =>
-        prev.map((prod) => ({
-          ...prod,
-          variantes: prod.variantes?.map((v) =>
-            v.id === varianteId ? { ...v, stock: nuevoStock } : v
-          ),
-        }))
+        prev.map((p) =>
+          p.id === prod.id
+            ? {
+                ...p,
+                variantes: sortVariantes(
+                  p.variantes?.map((v) => (v.id === variante.id ? { ...v, stock: nuevoStock } : v))
+                ),
+              }
+            : p
+        )
       );
     } catch (err: any) {
       alert('Error ajustando stock: ' + err.message);
     }
   };
 
-  // Añadir fila de talla en el formulario
+  // Ajuste masivo / exacto de stock desde Modal (Sumar lote o Fijar conteo)
+  const handleGuardarStockAvanzado = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !stockModalTarget) return;
+
+    const { producto, variante } = stockModalTarget;
+    const cantidadNum = parseInt(stockCantidadInput, 10);
+
+    if (isNaN(cantidadNum) || cantidadNum < 0) {
+      alert('Ingresa una cantidad numérica válida (0 o mayor).');
+      return;
+    }
+
+    if (stockModo === 'sumar' && cantidadNum === 0) {
+      alert('Ingresa una cantidad mayor a 0 para sumar al stock.');
+      return;
+    }
+
+    const stockAnterior = variante.stock;
+    const stockNuevo = stockModo === 'sumar' ? stockAnterior + cantidadNum : cantidadNum;
+    const delta = stockNuevo - stockAnterior;
+
+    setSavingStock(true);
+    try {
+      const { error } = await supabase
+        .from('variantes')
+        .update({ stock: stockNuevo })
+        .eq('id', variante.id);
+
+      if (error) throw error;
+
+      await registrarMovimientoInventario({
+        varianteId: variante.id,
+        productoId: producto.id,
+        productoNombre: `${producto.nombre} (${producto.colegios?.nombre || 'General'})`,
+        talla: variante.talla,
+        tipo: stockModo === 'sumar' ? 'entrada_lote' : 'ajuste_conteo',
+        cantidad: delta,
+        stockAnterior,
+        stockNuevo,
+        motivo:
+          stockMotivo.trim() ||
+          (stockModo === 'sumar' ? 'Ingreso de lote a inventario' : 'Ajuste por conteo físico'),
+        usuarioId: currentUser?.id,
+        usuarioNombre: currentUser?.nombre || 'Administrador',
+      });
+
+      setProductos((prev) =>
+        prev.map((p) =>
+          p.id === producto.id
+            ? {
+                ...p,
+                variantes: sortVariantes(
+                  p.variantes?.map((v) => (v.id === variante.id ? { ...v, stock: stockNuevo } : v))
+                ),
+              }
+            : p
+        )
+      );
+
+      setStockModalTarget(null);
+      setStockCantidadInput('');
+      setStockMotivo('');
+    } catch (err: any) {
+      alert('Error actualizando stock: ' + err.message);
+    } finally {
+      setSavingStock(false);
+    }
+  };
+
+  // Editar Prenda (Solo Admin, doble confirmación si cambia el colegio)
+  const abrirModalEditarProducto = (prod: Producto) => {
+    setEditingProducto(prod);
+    setEditProdNombre(prod.nombre);
+    setEditProdDescripcion(prod.descripcion || '');
+    setEditProdColegioId(prod.colegio_id);
+    setEditProdCategoriaId(prod.categoria_id || '');
+    setEditProdTipoOrigen(prod.tipo_origen === 'reventa' ? 'reventa' : 'confeccion_propia');
+    setConfirmCambioColegio(false);
+  };
+
+  const ejecutarGuardadoEdicionProducto = async () => {
+    if (!isAdmin || !editingProducto) return;
+    setSavingProductoEdit(true);
+    try {
+      const updatePayload: any = {
+        nombre: editProdNombre.trim(),
+        descripcion: editProdDescripcion.trim() || null,
+        colegio_id: editProdColegioId,
+        categoria_id: editProdCategoriaId || null,
+        tipo_origen: editProdTipoOrigen,
+      };
+
+      let { error } = await supabase
+        .from('productos')
+        .update(updatePayload)
+        .eq('id', editingProducto.id);
+
+      // Fallback si falta columna tipo_origen aún en Supabase
+      if (error && (error.message?.includes('tipo_origen') || error.code === 'PGRST204')) {
+        delete updatePayload.tipo_origen;
+        const retry = await supabase
+          .from('productos')
+          .update(updatePayload)
+          .eq('id', editingProducto.id);
+        error = retry.error;
+      }
+
+      if (error) throw error;
+
+      setEditingProducto(null);
+      setConfirmCambioColegio(false);
+      await loadAll();
+    } catch (err: any) {
+      alert('Error actualizando prenda: ' + err.message);
+    } finally {
+      setSavingProductoEdit(false);
+    }
+  };
+
+  const handleSubmitEditarProducto = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProducto || !editProdNombre.trim() || !editProdColegioId) {
+      alert('El nombre y el colegio son obligatorios.');
+      return;
+    }
+
+    const colegioCambio = editProdColegioId !== editingProducto.colegio_id;
+    if (colegioCambio && !confirmCambioColegio) {
+      setConfirmCambioColegio(true);
+      return;
+    }
+
+    await ejecutarGuardadoEdicionProducto();
+  };
+
+  // Editar Talla existente (Solo Admin)
+  const abrirModalEditarTalla = (producto: Producto, variante: Variante) => {
+    setEditingTallaTarget({ producto, variante });
+    setEditTallaNombre(variante.talla);
+    setEditTallaPrecio(variante.precio.toString());
+    setEditTallaCosto(
+      variante.costo_unitario && Number(variante.costo_unitario) > 0
+        ? Number(variante.costo_unitario).toString()
+        : ''
+    );
+    setEditTallaStockMinimo(variante.stock_minimo.toString());
+  };
+
+  const handleGuardarTallaEditada = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !editingTallaTarget) return;
+
+    const nombreTalla = editTallaNombre.trim();
+    const numPrecio = parseFloat(editTallaPrecio);
+    const numCosto = parseFloat(editTallaCosto) || 0;
+    const numMin = parseInt(editTallaStockMinimo, 10);
+
+    if (!nombreTalla || isNaN(numPrecio) || numPrecio < 0) {
+      alert('Ingresa un nombre de talla y un precio válido.');
+      return;
+    }
+
+    setSavingTallaEdit(true);
+    try {
+      const updatePayload: any = {
+        talla: nombreTalla,
+        precio: numPrecio,
+        costo_unitario: Math.max(0, numCosto),
+        stock_minimo: isNaN(numMin) ? 2 : Math.max(0, numMin),
+      };
+
+      let { error } = await supabase
+        .from('variantes')
+        .update(updatePayload)
+        .eq('id', editingTallaTarget.variante.id);
+
+      if (error && (error.message?.includes('costo_unitario') || error.code === 'PGRST204')) {
+        delete updatePayload.costo_unitario;
+        const retry = await supabase
+          .from('variantes')
+          .update(updatePayload)
+          .eq('id', editingTallaTarget.variante.id);
+        error = retry.error;
+      }
+
+      if (error) throw error;
+
+      setProductos((prev) =>
+        prev.map((p) =>
+          p.id === editingTallaTarget.producto.id
+            ? {
+                ...p,
+                variantes: sortVariantes(
+                  p.variantes?.map((v) =>
+                    v.id === editingTallaTarget.variante.id
+                      ? {
+                          ...v,
+                          talla: nombreTalla,
+                          precio: numPrecio,
+                          costo_unitario: Math.max(0, numCosto),
+                          stock_minimo: isNaN(numMin) ? 2 : Math.max(0, numMin),
+                        }
+                      : v
+                  )
+                ),
+              }
+            : p
+        )
+      );
+      setEditingTallaTarget(null);
+    } catch (err: any) {
+      alert('Error actualizando talla: ' + err.message);
+    } finally {
+      setSavingTallaEdit(false);
+    }
+  };
+
+  // Añadir fila de talla en el formulario de nueva prenda
   const addTallaRow = () => {
     setVariantesForm((prev) => [
       ...prev,
-      { talla: '', precio: '35000', stock: '4', stockMinimo: '2' },
+      { talla: '', precio: '35000', costo: '', stock: '4', stockMinimo: '2' },
     ]);
   };
 
@@ -182,7 +632,7 @@ export const InventarioModule: React.FC = () => {
     );
   };
 
-  // Crear Prenda con sus tallas
+  // Crear Prenda con sus tallas (ordenadas ascendente y con registro en Kardex)
   const handleCrearProducto = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prodNombre.trim() || !prodColegioId) {
@@ -191,39 +641,81 @@ export const InventarioModule: React.FC = () => {
     }
 
     try {
-      // 1. Crear producto
-      const { data: prodData, error: prodError } = await supabase
+      const prodPayload: any = {
+        colegio_id: prodColegioId,
+        categoria_id: prodCategoriaId || null,
+        nombre: prodNombre.trim(),
+        descripcion: prodDescripcion.trim() || null,
+        tipo_origen: prodTipoOrigen,
+      };
+
+      let { data: prodData, error: prodError } = await supabase
         .from('productos')
-        .insert({
-          colegio_id: prodColegioId,
-          categoria_id: prodCategoriaId || null,
-          nombre: prodNombre.trim(),
-          descripcion: prodDescripcion.trim() || null,
-        })
-        .select()
+        .insert(prodPayload)
+        .select('*, colegios(*)')
         .single();
+
+      if (prodError && (prodError.message?.includes('tipo_origen') || prodError.code === 'PGRST204')) {
+        delete prodPayload.tipo_origen;
+        const retry = await supabase
+          .from('productos')
+          .insert(prodPayload)
+          .select('*, colegios(*)')
+          .single();
+        prodData = retry.data;
+        prodError = retry.error;
+      }
 
       if (prodError) throw prodError;
 
-      // 2. Crear variantes de talla
-      const validVariantes = variantesForm
-        .filter((v) => v.talla.trim() !== '')
-        .map((v) => ({
-          producto_id: prodData.id,
-          talla: v.talla.trim(),
-          precio: parseFloat(v.precio) || 0,
-          stock: parseInt(v.stock) || 0,
-          stock_minimo: parseInt(v.stockMinimo) || 2,
-        }));
+      const validVariantes = sortVariantes(
+        variantesForm
+          .filter((v) => v.talla.trim() !== '')
+          .map((v) => ({
+            producto_id: prodData.id,
+            talla: v.talla.trim(),
+            precio: parseFloat(v.precio) || 0,
+            costo_unitario: parseFloat(v.costo) || 0,
+            stock: parseInt(v.stock, 10) || 0,
+            stock_minimo: parseInt(v.stockMinimo, 10) || 2,
+          }))
+      );
 
       if (validVariantes.length > 0) {
-        const { error: varError } = await supabase
+        let { data: insertedVars, error: varError } = await supabase
           .from('variantes')
-          .insert(validVariantes);
+          .insert(validVariantes)
+          .select();
+
+        if (varError && (varError.message?.includes('costo_unitario') || varError.code === 'PGRST204')) {
+          const sinCosto = validVariantes.map(({ costo_unitario: _c, ...rest }) => rest);
+          const retryVar = await supabase.from('variantes').insert(sinCosto).select();
+          insertedVars = retryVar.data;
+          varError = retryVar.error;
+        }
         if (varError) throw varError;
+
+        if (insertedVars) {
+          for (const iv of insertedVars as Variante[]) {
+            if (iv.stock > 0) {
+              await registrarMovimientoInventario({
+                varianteId: iv.id,
+                productoId: prodData.id,
+                productoNombre: `${prodData.nombre} (${prodData.colegios?.nombre || 'General'})`,
+                talla: iv.talla,
+                tipo: 'entrada_inicial',
+                cantidad: iv.stock,
+                stockAnterior: 0,
+                stockNuevo: iv.stock,
+                motivo: 'Stock inicial al crear prenda',
+                usuarioId: currentUser?.id,
+                usuarioNombre: currentUser?.nombre || 'Administrador',
+              });
+            }
+          }
+        }
       }
 
-      // Limpiar y recargar
       setShowNuevoProductoModal(false);
       setProdNombre('');
       setProdDescripcion('');
@@ -238,20 +730,57 @@ export const InventarioModule: React.FC = () => {
     e.preventDefault();
     if (!selectedProductoForTalla || !nuevaTallaNombre.trim()) return;
 
+    const stockInicial = parseInt(nuevaTallaStock, 10) || 0;
+    const minStock = parseInt(nuevaTallaMinimo, 10) || 2;
+    const costo = parseFloat(nuevaTallaCosto) || 0;
+
     try {
-      const { error } = await supabase.from('variantes').insert({
+      const insertPayload: any = {
         producto_id: selectedProductoForTalla.id,
         talla: nuevaTallaNombre.trim(),
         precio: parseFloat(nuevaTallaPrecio) || 0,
-        stock: parseInt(nuevaTallaStock) || 0,
-        stock_minimo: 2,
-      });
+        costo_unitario: Math.max(0, costo),
+        stock: Math.max(0, stockInicial),
+        stock_minimo: Math.max(0, minStock),
+      };
+
+      let { data: newVar, error } = await supabase
+        .from('variantes')
+        .insert(insertPayload)
+        .select()
+        .single();
+
+      if (error && (error.message?.includes('costo_unitario') || error.code === 'PGRST204')) {
+        delete insertPayload.costo_unitario;
+        const retry = await supabase.from('variantes').insert(insertPayload).select().single();
+        newVar = retry.data;
+        error = retry.error;
+      }
 
       if (error) throw error;
+
+      if (newVar && stockInicial > 0) {
+        await registrarMovimientoInventario({
+          varianteId: newVar.id,
+          productoId: selectedProductoForTalla.id,
+          productoNombre: `${selectedProductoForTalla.nombre} (${selectedProductoForTalla.colegios?.nombre || 'General'})`,
+          talla: nuevaTallaNombre.trim(),
+          tipo: 'entrada_inicial',
+          cantidad: stockInicial,
+          stockAnterior: 0,
+          stockNuevo: stockInicial,
+          motivo: 'Stock inicial al agregar talla',
+          usuarioId: currentUser?.id,
+          usuarioNombre: currentUser?.nombre || 'Administrador',
+        });
+      }
 
       setSelectedProductoForTalla(null);
       setNuevaTallaNombre('');
       setNuevaTallaPrecio('');
+      setNuevaTallaCosto('');
+      setNuevaTallaStock('5');
+      setNuevaTallaMinimo('2');
       loadAll();
     } catch (err: any) {
       alert('Error agregando talla: ' + err.message);
@@ -279,9 +808,26 @@ export const InventarioModule: React.FC = () => {
     return matchesColegio && matchesSearch;
   });
 
+  const filteredMovimientos = movimientos.filter((m) => {
+    const q = kardexSearch.toLowerCase();
+    const matchesText =
+      !q ||
+      m.producto_nombre.toLowerCase().includes(q) ||
+      m.talla.toLowerCase().includes(q) ||
+      (m.motivo && m.motivo.toLowerCase().includes(q)) ||
+      (m.usuario_nombre && m.usuario_nombre.toLowerCase().includes(q));
+
+    const matchesTipo =
+      kardexTipoFiltro === 'todos' ||
+      (kardexTipoFiltro === 'entradas' && m.cantidad > 0) ||
+      (kardexTipoFiltro === 'salidas' && m.cantidad < 0) ||
+      m.tipo === kardexTipoFiltro;
+
+    return matchesText && matchesTipo;
+  });
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-8 space-y-6">
-      
       {/* Encabezado y Botones de Acción */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
         <div>
@@ -290,11 +836,26 @@ export const InventarioModule: React.FC = () => {
             <span>Inventario de Uniformes</span>
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Administra colegios, prendas, tallas, precios y control de existencias.
+            {isAdmin
+              ? 'Administra colegios, prendas, tallas ordenadas, costos unitarios y movimientos de stock.'
+              : 'Consulta disponibilidad de tallas, precios y existencias por colegio.'}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          {isAdmin && (
+            <button
+              onClick={() => {
+                setShowKardexModal(true);
+                loadKardex();
+              }}
+              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors"
+            >
+              <History className="w-4 h-4 text-slate-600" />
+              <span>Historial (Kardex)</span>
+            </button>
+          )}
+
           <button
             onClick={() => {
               if (!isAdmin) {
@@ -331,8 +892,6 @@ export const InventarioModule: React.FC = () => {
 
       {/* Barra de Filtros */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
-        
-        {/* Selector de Colegio */}
         <div className="relative sm:col-span-1">
           <School className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <select
@@ -349,7 +908,6 @@ export const InventarioModule: React.FC = () => {
           </select>
         </div>
 
-        {/* Buscador */}
         <div className="relative sm:col-span-2">
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
           <input
@@ -360,7 +918,6 @@ export const InventarioModule: React.FC = () => {
             className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white"
           />
         </div>
-
       </div>
 
       {/* Lista de Prendas en Inventario */}
@@ -374,7 +931,7 @@ export const InventarioModule: React.FC = () => {
           <Package className="w-12 h-12 mx-auto text-slate-300 mb-3" />
           <p className="font-bold text-base text-slate-700">No hay prendas registradas</p>
           <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
-            Comienza haciendo clic en "+ Nueva Prenda" para ingresar tus uniformes organizados por colegio y tallas.
+            Comienza haciendo clic en &quot;+ Nueva Prenda&quot; para ingresar tus uniformes organizados por colegio y tallas.
           </p>
         </div>
       ) : (
@@ -387,13 +944,32 @@ export const InventarioModule: React.FC = () => {
               {/* Encabezado de la Prenda */}
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-md">
                       {prod.colegios?.nombre || 'General'}
                     </span>
                     {prod.categorias && (
                       <span className="text-[11px] text-slate-500 font-medium bg-slate-100 px-2 py-0.5 rounded-md">
                         {prod.categorias.nombre}
+                      </span>
+                    )}
+                    {isAdmin && (
+                      <span
+                        className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                          prod.tipo_origen === 'reventa'
+                            ? 'bg-purple-50 text-purple-700 border border-purple-200'
+                            : 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                        }`}
+                      >
+                        {prod.tipo_origen === 'reventa' ? (
+                          <>
+                            <ShoppingBag className="w-3 h-3" /> Reventa
+                          </>
+                        ) : (
+                          <>
+                            <Scissors className="w-3 h-3" /> Confección
+                          </>
+                        )}
                       </span>
                     )}
                   </div>
@@ -404,11 +980,23 @@ export const InventarioModule: React.FC = () => {
                 </div>
 
                 {isAdmin && (
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={() => abrirModalEditarProducto(prod)}
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
+                      title="Editar prenda (nombre, colegio, categoría, descripción)"
+                    >
+                      <Edit2 className="w-4 h-4" />
+                    </button>
                     <button
                       onClick={() => {
                         setSelectedProductoForTalla(prod);
                         setNuevaTallaPrecio(prod.variantes?.[0]?.precio.toString() || '35000');
+                        setNuevaTallaCosto(
+                          prod.variantes?.[0]?.costo_unitario
+                            ? prod.variantes[0].costo_unitario.toString()
+                            : ''
+                        );
                       }}
                       className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 transition-colors"
                       title="Agregar nueva talla a esta prenda"
@@ -426,30 +1014,44 @@ export const InventarioModule: React.FC = () => {
                 )}
               </div>
 
-              {/* Tabla de Tallas, Precios y Stock */}
-              <div className="overflow-hidden rounded-xl border border-slate-100 bg-slate-50">
+              {/* Tabla de Tallas, Precios (y Costos solo para Admin) */}
+              <div className="overflow-x-auto rounded-xl border border-slate-100 bg-slate-50">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-100/80 text-slate-500 text-[10px] font-bold uppercase tracking-wider">
                     <tr>
                       <th className="py-2 px-3">Talla</th>
                       <th className="py-2 px-3">Precio</th>
                       <th className="py-2 px-3 text-center">Stock Actual</th>
-                      {isAdmin && <th className="py-2 px-3 text-right">Ajuste Manual</th>}
+                      {isAdmin && <th className="py-2 px-3 text-right">Gestión (Admin)</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {prod.variantes && prod.variantes.length > 0 ? (
                       prod.variantes.map((v) => {
                         const esBajoStock = v.stock <= v.stock_minimo;
+                        const costoNum = Number(v.costo_unitario) || 0;
+                        const margenPesos = v.precio - costoNum;
+                        const margenPct = v.precio > 0 ? Math.round((margenPesos / v.precio) * 100) : 0;
+
                         return (
                           <tr key={v.id} className="hover:bg-white transition-colors">
-                            <td className="py-2 px-3 font-bold text-slate-800">
+                            <td className="py-2 px-3 font-bold text-slate-800 whitespace-nowrap">
                               {v.talla}
                             </td>
-                            <td className="py-2 px-3 font-semibold text-slate-700">
-                              {formatCurrency(v.precio)}
+                            <td className="py-2 px-3">
+                              <span className="font-semibold text-slate-900 block">
+                                {formatCurrency(v.precio)}
+                              </span>
+                              {isAdmin && costoNum > 0 && (
+                                <span className="text-[10px] text-slate-500 block">
+                                  Costo: {formatCurrency(costoNum)} •{' '}
+                                  <strong className={margenPesos >= 0 ? 'text-emerald-700' : 'text-rose-600'}>
+                                    {margenPct}%
+                                  </strong>
+                                </span>
+                              )}
                             </td>
-                            <td className="py-2 px-3 text-center">
+                            <td className="py-2 px-3 text-center whitespace-nowrap">
                               <span
                                 className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold text-[11px] ${
                                   v.stock === 0
@@ -464,21 +1066,41 @@ export const InventarioModule: React.FC = () => {
                               </span>
                             </td>
                             {isAdmin && (
-                              <td className="py-2 px-3 text-right">
+                              <td className="py-2 px-3 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1">
                                   <button
-                                    onClick={() => handleAjustarStock(v.id, v.stock - 1)}
+                                    onClick={() => handleAjustarStock(prod, v, v.stock - 1)}
                                     className="w-6 h-6 rounded-md bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 flex items-center justify-center active:scale-90"
                                     title="Restar 1"
                                   >
                                     -
                                   </button>
                                   <button
-                                    onClick={() => handleAjustarStock(v.id, v.stock + 1)}
+                                    onClick={() => handleAjustarStock(prod, v, v.stock + 1)}
                                     className="w-6 h-6 rounded-md bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 flex items-center justify-center active:scale-90"
                                     title="Sumar 1"
                                   >
                                     +
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      setStockModalTarget({ producto: prod, variante: v });
+                                      setStockModo('sumar');
+                                      setStockCantidadInput('');
+                                      setStockMotivo('');
+                                    }}
+                                    className="px-2 h-6 rounded-md bg-blue-50 border border-blue-200 text-blue-700 font-bold text-[10px] hover:bg-blue-100 flex items-center gap-1"
+                                    title="Ingresar lote masivo o fijar conteo exacto"
+                                  >
+                                    <SlidersHorizontal className="w-3 h-3" />
+                                    <span>Stock</span>
+                                  </button>
+                                  <button
+                                    onClick={() => abrirModalEditarTalla(prod, v)}
+                                    className="w-6 h-6 rounded-md bg-white border border-slate-200 text-slate-500 hover:text-blue-600 hover:bg-blue-50 flex items-center justify-center"
+                                    title="Editar talla, precio o costo"
+                                  >
+                                    <Edit2 className="w-3 h-3" />
                                   </button>
                                 </div>
                               </td>
@@ -496,9 +1118,571 @@ export const InventarioModule: React.FC = () => {
                   </tbody>
                 </table>
               </div>
-
             </div>
           ))}
+        </div>
+      )}
+
+      {/* MODAL: AJUSTE AVANZADO DE STOCK (SUMAR LOTE O FIJAR CONTEO EXACTO) */}
+      {stockModalTarget && isAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+            <div className="flex justify-between items-start">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600">
+                  Gestión de Stock (Kardex)
+                </span>
+                <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                  {stockModalTarget.producto.nombre} — {stockModalTarget.variante.talla}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Stock actual registrado:{' '}
+                  <strong className="text-slate-900">{stockModalTarget.variante.stock} unidades</strong>
+                </p>
+              </div>
+              <button
+                onClick={() => setStockModalTarget(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Selector de Modo: Sumar Entrada vs Fijar Conteo */}
+            <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-2xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setStockModo('sumar');
+                  setStockCantidadInput('');
+                }}
+                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
+                  stockModo === 'sumar'
+                    ? 'bg-white text-blue-700 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                + Sumar Ingreso (Lote)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStockModo('fijar');
+                  setStockCantidadInput(stockModalTarget.variante.stock.toString());
+                }}
+                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
+                  stockModo === 'fijar'
+                    ? 'bg-white text-blue-700 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                = Fijar Conteo Exacto
+              </button>
+            </div>
+
+            <form onSubmit={handleGuardarStockAvanzado} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                  {stockModo === 'sumar'
+                    ? 'Cantidad que ingresa al inventario:'
+                    : 'Cantidad exacta que hay físicamente:'}
+                </label>
+                <input
+                  type="number"
+                  min={stockModo === 'sumar' ? 1 : 0}
+                  required
+                  autoFocus
+                  placeholder={stockModo === 'sumar' ? 'Ej: 100' : 'Ej: 24'}
+                  value={stockCantidadInput}
+                  onChange={(e) => setStockCantidadInput(e.target.value)}
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-lg font-black text-slate-900 focus:ring-2 focus:ring-blue-500"
+                />
+                {stockCantidadInput !== '' && !isNaN(parseInt(stockCantidadInput, 10)) && (
+                  <p className="text-xs font-bold text-emerald-700 mt-1.5 bg-emerald-50 px-3 py-1.5 rounded-xl border border-emerald-200">
+                    {stockModo === 'sumar'
+                      ? `Resultado: ${stockModalTarget.variante.stock} + ${parseInt(stockCantidadInput, 10)} = ${
+                          stockModalTarget.variante.stock + parseInt(stockCantidadInput, 10)
+                        } disponibles`
+                      : `Resultado: ${stockModalTarget.variante.stock} → ${parseInt(
+                          stockCantidadInput,
+                          10
+                        )} disponibles`}
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                  Motivo / Nota (Opcional):
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej: Producción del taller, compra proveedor, conteo físico..."
+                  value={stockMotivo}
+                  onChange={(e) => setStockMotivo(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
+                />
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  {['Producción taller', 'Compra proveedor', 'Conteo físico', 'Corrección'].map((chip) => (
+                    <button
+                      key={chip}
+                      type="button"
+                      onClick={() => setStockMotivo(chip)}
+                      className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600"
+                    >
+                      {chip}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setStockModalTarget(null)}
+                  className="flex-1 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingStock}
+                  className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20 disabled:opacity-50"
+                >
+                  {savingStock ? 'Guardando...' : 'Aplicar y Registrar'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: EDITAR PRENDA COMPLETA (SOLO ADMIN - DOBLE CONFIRMACIÓN SI CAMBIA COLEGIO) */}
+      {editingProducto && isAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+            <div className="flex justify-between items-center">
+              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Edit2 className="w-4 h-4 text-blue-600" />
+                <span>Editar Prenda de Uniforme</span>
+              </h3>
+              <button
+                onClick={() => {
+                  setEditingProducto(null);
+                  setConfirmCambioColegio(false);
+                }}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {confirmCambioColegio ? (
+              <div className="space-y-4">
+                <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl space-y-2 text-amber-900">
+                  <p className="text-sm font-bold flex items-center gap-2">
+                    <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0" />
+                    <span>Confirmación de Cambio de Colegio</span>
+                  </p>
+                  <p className="text-xs leading-relaxed">
+                    Vas a mover la prenda <strong>{editProdNombre}</strong> de:
+                  </p>
+                  <div className="bg-white p-2.5 rounded-xl border border-amber-200 text-xs space-y-1">
+                    <div>
+                      <span className="text-slate-500">Colegio actual: </span>
+                      <strong className="text-slate-900">
+                        {colegios.find((c) => c.id === editingProducto.colegio_id)?.nombre || 'General'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Nuevo colegio: </span>
+                      <strong className="text-blue-700">
+                        {colegios.find((c) => c.id === editProdColegioId)?.nombre || 'General'}
+                      </strong>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-amber-800">
+                    ¿Confirmas que deseas cambiar el colegio asignado a esta prenda?
+                  </p>
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmCambioColegio(false)}
+                    className="flex-1 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+                  >
+                    Volver a revisar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingProductoEdit}
+                    onClick={ejecutarGuardadoEdicionProducto}
+                    className="flex-1 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-md disabled:opacity-50"
+                  >
+                    {savingProductoEdit ? 'Guardando...' : 'Sí, Confirmar Cambio'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <form onSubmit={handleSubmitEditarProducto} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                    Colegio / Institución:
+                  </label>
+                  <select
+                    required
+                    value={editProdColegioId}
+                    onChange={(e) => setEditProdColegioId(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                  >
+                    {colegios.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nombre}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                      Tipo de Uniforme:
+                    </label>
+                    <select
+                      value={editProdCategoriaId}
+                      onChange={(e) => setEditProdCategoriaId(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                    >
+                      <option value="">Sin categoría</option>
+                      {categorias.map((cat) => (
+                        <option key={cat.id} value={cat.id}>
+                          {cat.nombre}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                      Origen de Prenda:
+                    </label>
+                    <select
+                      value={editProdTipoOrigen}
+                      onChange={(e) => setEditProdTipoOrigen(e.target.value as any)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                    >
+                      <option value="confeccion_propia">Confección Propia</option>
+                      <option value="reventa">Reventa / Comprado</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                    Nombre de la Prenda:
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editProdNombre}
+                    onChange={(e) => setEditProdNombre(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                    Descripción (Opcional):
+                  </label>
+                  <input
+                    type="text"
+                    value={editProdDescripcion}
+                    onChange={(e) => setEditProdDescripcion(e.target.value)}
+                    placeholder="Detalles de tela, cuello, bordado..."
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
+                  />
+                </div>
+
+                <div className="flex gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingProducto(null)}
+                    className="flex-1 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingProductoEdit}
+                    className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20 disabled:opacity-50"
+                  >
+                    {savingProductoEdit ? 'Guardando...' : 'Guardar Cambios'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: EDITAR TALLA EXISTENTE (TALLA, PRECIO, COSTO Y MÍNIMO - SOLO ADMIN) */}
+      {editingTallaTarget && isAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+            <div className="flex justify-between items-start">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600">
+                  Editar Talla y Costos
+                </span>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editingTallaTarget.producto.nombre}
+                </h3>
+              </div>
+              <button
+                onClick={() => setEditingTallaTarget(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleGuardarTallaEditada} className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    Nombre de Talla:
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editTallaNombre}
+                    onChange={(e) => setEditTallaNombre(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    Stock Mín. Alerta:
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={editTallaStockMinimo}
+                    onChange={(e) => setEditTallaStockMinimo(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    Precio de Venta ($):
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={editTallaPrecio}
+                    onChange={(e) => setEditTallaPrecio(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                    Costo Unitario (Opc.):
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    placeholder="Ej: 20000"
+                    value={editTallaCosto}
+                    onChange={(e) => setEditTallaCosto(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* Resumen de margen */}
+              {parseFloat(editTallaCosto) > 0 && parseFloat(editTallaPrecio) > 0 && (
+                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex justify-between text-xs">
+                  <span className="font-semibold text-emerald-800">Ganancia estimada por unidad:</span>
+                  <span className="font-black text-emerald-900">
+                    {formatCurrency(parseFloat(editTallaPrecio) - parseFloat(editTallaCosto))} (
+                    {Math.round(
+                      ((parseFloat(editTallaPrecio) - parseFloat(editTallaCosto)) /
+                        parseFloat(editTallaPrecio)) *
+                        100
+                    )}
+                    %)
+                  </span>
+                </div>
+              )}
+
+              {/* Guía / Calculadora de elementos de costo */}
+              <AsistenteCosto
+                tipoOrigen={
+                  editingTallaTarget.producto.tipo_origen === 'reventa'
+                    ? 'reventa'
+                    : 'confeccion_propia'
+                }
+                onAplicarCosto={(total) => setEditTallaCosto(total.toString())}
+              />
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingTallaTarget(null)}
+                  className="flex-1 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingTallaEdit}
+                  className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-md shadow-blue-500/20 disabled:opacity-50"
+                >
+                  {savingTallaEdit ? 'Guardando...' : 'Guardar Cambios'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: KARDEX / HISTORIAL DE MOVIMIENTOS (SOLO ADMIN) */}
+      {showKardexModal && isAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-4xl w-full p-6 border border-slate-200 max-h-[90vh] flex flex-col space-y-4">
+            <div className="flex justify-between items-start border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                  <History className="w-5 h-5 text-blue-600" />
+                  <span>Kardex — Historial de Movimientos de Inventario</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Auditoría completa de ingresos de taller, ventas, anulaciones y ajustes físicos.
+                </p>
+              </div>
+              <button
+                onClick={() => setShowKardexModal(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <div className="relative sm:col-span-2">
+                <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Filtrar por prenda, talla, motivo o usuario..."
+                  value={kardexSearch}
+                  onChange={(e) => setKardexSearch(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                />
+              </div>
+              <select
+                value={kardexTipoFiltro}
+                onChange={(e) => setKardexTipoFiltro(e.target.value)}
+                className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
+              >
+                <option value="todos">Todos los Movimientos</option>
+                <option value="entradas">Solo Entradas (+)</option>
+                <option value="salidas">Solo Salidas (-)</option>
+                <option value="entrada_lote">Ingresos por Lote</option>
+                <option value="ajuste_conteo">Ajustes por Conteo</option>
+                <option value="salida_venta">Salidas por Venta</option>
+                <option value="entrada_anulacion">Devoluciones / Anulaciones</option>
+              </select>
+            </div>
+
+            <div className="flex-1 overflow-y-auto border border-slate-200 rounded-2xl">
+              {loadingKardex ? (
+                <div className="p-10 text-center text-slate-400 text-xs">Cargando historial...</div>
+              ) : filteredMovimientos.length === 0 ? (
+                <div className="p-10 text-center text-slate-500 space-y-1">
+                  <p className="text-sm font-bold">No hay movimientos registrados</p>
+                  <p className="text-xs text-slate-400">
+                    Los ingresos de lote, ventas y ajustes quedarán guardados aquí automáticamente.
+                  </p>
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-500 text-[10px] font-bold uppercase sticky top-0">
+                    <tr>
+                      <th className="py-2.5 px-3">Fecha</th>
+                      <th className="py-2.5 px-3">Prenda / Talla</th>
+                      <th className="py-2.5 px-3">Tipo</th>
+                      <th className="py-2.5 px-3 text-center">Cant.</th>
+                      <th className="py-2.5 px-3 text-center">Stock</th>
+                      <th className="py-2.5 px-3">Responsable / Motivo</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredMovimientos.map((m) => {
+                      const esPositivo = m.cantidad >= 0;
+                      const tipoLabels: Record<string, string> = {
+                        entrada_inicial: 'Stock Inicial',
+                        entrada_lote: 'Ingreso Lote',
+                        ajuste_conteo: 'Conteo Físico',
+                        ajuste_manual: 'Ajuste Rápido',
+                        salida_venta: 'Venta POS',
+                        entrada_anulacion: 'Devolución Venta',
+                      };
+                      return (
+                        <tr key={m.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-3 whitespace-nowrap text-slate-600">
+                            {formatDateTime(m.created_at)}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-bold text-slate-900">{m.producto_nombre}</div>
+                            <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.2 rounded">
+                              {m.talla}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                esPositivo
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-rose-100 text-rose-800'
+                              }`}
+                            >
+                              {esPositivo ? (
+                                <ArrowUpCircle className="w-3 h-3" />
+                              ) : (
+                                <ArrowDownCircle className="w-3 h-3" />
+                              )}
+                              {tipoLabels[m.tipo] || m.tipo}
+                            </span>
+                          </td>
+                          <td
+                            className={`py-2.5 px-3 text-center font-black ${
+                              esPositivo ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {esPositivo ? `+${m.cantidad}` : m.cantidad}
+                          </td>
+                          <td className="py-2.5 px-3 text-center whitespace-nowrap font-mono text-[11px] text-slate-700">
+                            {m.stock_anterior} → <strong>{m.stock_nuevo}</strong>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-semibold text-slate-800">
+                              {m.usuario_nombre || 'Sistema'}
+                            </div>
+                            {m.motivo && <p className="text-[11px] text-slate-500">{m.motivo}</p>}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -570,8 +1754,7 @@ export const InventarioModule: React.FC = () => {
       {/* MODAL: NUEVA PRENDA CON TALLAS */}
       {showNuevoProductoModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full p-6 border border-slate-200 max-h-[90vh] overflow-y-auto">
-            
+          <div className="bg-white rounded-3xl shadow-2xl max-w-xl w-full p-6 border border-slate-200 max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center mb-4">
               <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
                 <Package className="w-5 h-5 text-blue-600" />
@@ -586,29 +1769,42 @@ export const InventarioModule: React.FC = () => {
             </div>
 
             <form onSubmit={handleCrearProducto} className="space-y-4">
-              
-              {/* Selección de Colegio */}
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Colegio / Institución:
-                </label>
-                <select
-                  required
-                  value={prodColegioId}
-                  onChange={(e) => setProdColegioId(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-blue-500"
-                >
-                  <option value="">-- Seleccionar Colegio --</option>
-                  {colegios.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.nombre}
-                    </option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                    Colegio / Institución:
+                  </label>
+                  <select
+                    required
+                    value={prodColegioId}
+                    onChange={(e) => setProdColegioId(e.target.value)}
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="">-- Seleccionar Colegio --</option>
+                    {colegios.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.nombre}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                    Origen de la Prenda:
+                  </label>
+                  <select
+                    value={prodTipoOrigen}
+                    onChange={(e) => setProdTipoOrigen(e.target.value as any)}
+                    className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="confeccion_propia">Confección Propia</option>
+                    <option value="reventa">Reventa / Comprado</option>
+                  </select>
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
-                {/* Nombre de la Prenda */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
                     Nombre de la Prenda:
@@ -623,7 +1819,6 @@ export const InventarioModule: React.FC = () => {
                   />
                 </div>
 
-                {/* Categoría */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
                     Tipo de Uniforme:
@@ -659,7 +1854,7 @@ export const InventarioModule: React.FC = () => {
               <div className="pt-2 border-t border-slate-200">
                 <div className="flex items-center justify-between mb-2">
                   <label className="text-xs font-bold text-slate-800 uppercase">
-                    Tallas, Precios y Stock Inicial:
+                    Tallas, Precio Venta{isAdmin ? ', Costo (Opc.)' : ''} y Stock:
                   </label>
                   <button
                     type="button"
@@ -670,29 +1865,38 @@ export const InventarioModule: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
                   {variantesForm.map((row, idx) => (
-                    <div key={idx} className="flex items-center gap-2 bg-slate-50 p-2 rounded-xl border border-slate-200">
+                    <div key={idx} className="flex items-center gap-1.5 bg-slate-50 p-2 rounded-xl border border-slate-200 flex-wrap sm:flex-nowrap">
                       <input
                         type="text"
                         placeholder="Talla (ej: 10)"
                         value={row.talla}
                         onChange={(e) => updateTallaRow(idx, 'talla', e.target.value)}
-                        className="w-24 px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold"
+                        className="w-20 sm:w-24 px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold"
                       />
                       <input
                         type="number"
-                        placeholder="Precio $"
+                        placeholder="Venta $"
                         value={row.precio}
                         onChange={(e) => updateTallaRow(idx, 'precio', e.target.value)}
-                        className="w-28 px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold"
+                        className="w-24 px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs font-bold"
                       />
+                      {isAdmin && (
+                        <input
+                          type="number"
+                          placeholder="Costo (opc)"
+                          value={row.costo}
+                          onChange={(e) => updateTallaRow(idx, 'costo', e.target.value)}
+                          className="w-24 px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
+                        />
+                      )}
                       <input
                         type="number"
                         placeholder="Stock"
                         value={row.stock}
                         onChange={(e) => updateTallaRow(idx, 'stock', e.target.value)}
-                        className="w-20 px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
+                        className="w-16 px-2 py-1.5 bg-white border border-slate-300 rounded-lg text-xs"
                       />
                       {variantesForm.length > 1 && (
                         <button
@@ -723,7 +1927,6 @@ export const InventarioModule: React.FC = () => {
                   Guardar Prenda Completa
                 </button>
               </div>
-
             </form>
           </div>
         </div>
@@ -731,9 +1934,9 @@ export const InventarioModule: React.FC = () => {
 
       {/* MODAL: AGREGAR TALLA A PRENDA EXISTENTE */}
       {selectedProductoForTalla && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full p-6 border border-slate-200">
-            <div className="flex justify-between items-center mb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+            <div className="flex justify-between items-center">
               <div>
                 <h3 className="text-sm font-bold text-slate-900">Agregar Talla</h3>
                 <p className="text-xs text-blue-600 font-semibold">{selectedProductoForTalla.nombre}</p>
@@ -747,27 +1950,43 @@ export const InventarioModule: React.FC = () => {
             </div>
 
             <form onSubmit={handleAgregarTallaExistente} className="space-y-3">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
-                  Nombre de Talla:
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Ej: Talla 16, XL..."
-                  value={nuevaTallaNombre}
-                  onChange={(e) => setNuevaTallaNombre(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-blue-500"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                    Nombre de Talla:
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ej: Talla 16, XL..."
+                    value={nuevaTallaNombre}
+                    onChange={(e) => setNuevaTallaNombre(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                    Stock Inicial:
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={nuevaTallaStock}
+                    onChange={(e) => setNuevaTallaStock(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
-                    Precio ($):
+                    Precio Venta ($):
                   </label>
                   <input
                     type="number"
+                    min="0"
                     required
                     placeholder="Ej: 38000"
                     value={nuevaTallaPrecio}
@@ -776,19 +1995,46 @@ export const InventarioModule: React.FC = () => {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
-                    Stock Inicial:
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    value={nuevaTallaStock}
-                    onChange={(e) => setNuevaTallaStock(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
+                {isAdmin ? (
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                      Costo Unit. (Opc.):
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Ej: 22000"
+                      value={nuevaTallaCosto}
+                      onChange={(e) => setNuevaTallaCosto(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                      Stock Mínimo:
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={nuevaTallaMinimo}
+                      onChange={(e) => setNuevaTallaMinimo(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                    />
+                  </div>
+                )}
               </div>
+
+              {isAdmin && (
+                <AsistenteCosto
+                  tipoOrigen={
+                    selectedProductoForTalla.tipo_origen === 'reventa'
+                      ? 'reventa'
+                      : 'confeccion_propia'
+                  }
+                  onAplicarCosto={(total) => setNuevaTallaCosto(total.toString())}
+                />
+              )}
 
               <div className="flex gap-2 pt-2">
                 <button
@@ -810,7 +2056,7 @@ export const InventarioModule: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL PIN PARA AUTORIZACIÓN DE ADMINISTRADOR */}
+      {/* MODAL PIN PARA AUTORIZACIÓN EXPRÉS DE ADMINISTRADOR */}
       <PinLoginModal
         isOpen={showAdminPinModal}
         onClose={() => {
@@ -830,7 +2076,6 @@ export const InventarioModule: React.FC = () => {
           setActionAfterPin(null);
         }}
       />
-
     </div>
   );
 };

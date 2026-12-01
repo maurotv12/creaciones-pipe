@@ -17,6 +17,7 @@ export interface Variante {
   producto_id: string;
   talla: string;
   precio: number;
+  costo_unitario?: number | null;
   stock: number;
   stock_minimo: number;
   sku?: string | null;
@@ -28,6 +29,7 @@ export interface Producto {
   categoria_id?: string | null;
   nombre: string;
   descripcion?: string | null;
+  tipo_origen?: 'confeccion_propia' | 'reventa' | null;
   activo: boolean;
   created_at?: string;
   colegios?: Colegio;
@@ -87,8 +89,31 @@ export interface DetalleVenta {
   talla: string;
   cantidad: number;
   precio_unitario: number;
+  costo_unitario?: number | null;
   descuento?: number;
   subtotal: number;
+}
+
+export interface MovimientoInventario {
+  id: string;
+  variante_id: string;
+  producto_id: string;
+  producto_nombre: string;
+  talla: string;
+  tipo:
+    | 'entrada_inicial'
+    | 'entrada_lote'
+    | 'ajuste_conteo'
+    | 'ajuste_manual'
+    | 'salida_venta'
+    | 'entrada_anulacion';
+  cantidad: number;
+  stock_anterior: number;
+  stock_nuevo: number;
+  motivo?: string | null;
+  usuario_id?: string | null;
+  usuario_nombre?: string | null;
+  created_at: string;
 }
 
 export interface PedidoConfeccion {

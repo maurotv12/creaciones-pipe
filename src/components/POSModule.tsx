@@ -19,7 +19,8 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Colegio, Producto, Variante, SesionCaja, ConfiguracionNegocio } from '@/lib/types';
-import { formatCurrency } from '@/lib/formatters';
+import { formatCurrency, sortVariantes } from '@/lib/formatters';
+import { registrarMovimientoInventario } from '@/lib/kardex';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 
@@ -30,6 +31,7 @@ interface CartItem {
   colegioNombre: string;
   talla: string;
   precio: number;
+  costoUnitario: number;
   cantidad: number;
   stockDisponible: number;
   descuento?: number;
@@ -110,7 +112,13 @@ export const POSModule: React.FC<POSModuleProps> = ({
         .eq('activo', true)
         .order('nombre');
 
-      if (prodData) setProductos(prodData as Producto[]);
+      if (prodData) {
+        const sortedProds = (prodData as Producto[]).map((p) => ({
+          ...p,
+          variantes: sortVariantes(p.variantes),
+        }));
+        setProductos(sortedProds);
+      }
     } catch (err) {
       console.error('Error cargando catálogo:', err);
     } finally {
@@ -140,6 +148,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
           colegioNombre: producto.colegios?.nombre || 'General',
           talla: variante.talla,
           precio: variante.precio,
+          costoUnitario: Number(variante.costo_unitario) || 0,
           cantidad: 1,
           stockDisponible: variante.stock,
           descuento: 0,
@@ -261,27 +270,47 @@ export const POSModule: React.FC<POSModuleProps> = ({
           talla: item.talla,
           cantidad: item.cantidad,
           precio_unitario: item.precio,
+          costo_unitario: item.costoUnitario || 0,
           descuento: descUnitario,
           subtotal: Math.max(0, item.precio - descUnitario) * item.cantidad,
         };
       });
 
       let { error: detError } = await supabase.from('detalles_venta').insert(detalles);
-      // Fallback si la columna descuento no existe aún en la base de datos de Supabase
-      if (detError && (detError.message?.includes('descuento') || detError.code === 'PGRST204')) {
-        const detallesSinDesc = detalles.map(({ descuento, ...rest }) => rest);
-        const retry = await supabase.from('detalles_venta').insert(detallesSinDesc);
+      // Fallback si faltan columnas nuevas aún en la base de datos de Supabase
+      if (
+        detError &&
+        (detError.message?.includes('descuento') ||
+          detError.message?.includes('costo_unitario') ||
+          detError.code === 'PGRST204')
+      ) {
+        const detallesBase = detalles.map(({ descuento: _d, costo_unitario: _c, ...rest }) => rest);
+        const retry = await supabase.from('detalles_venta').insert(detallesBase);
         detError = retry.error;
       }
       if (detError) throw detError;
 
-      // 3. Descontar stock de cada variante en la base de datos
+      // 3. Descontar stock de cada variante en la base de datos y registrar en Kardex
       for (const item of cart) {
         const nuevoStock = Math.max(0, item.stockDisponible - item.cantidad);
         await supabase
           .from('variantes')
           .update({ stock: nuevoStock })
           .eq('id', item.varianteId);
+
+        await registrarMovimientoInventario({
+          varianteId: item.varianteId,
+          productoId: item.productoId,
+          productoNombre: `${item.nombreProducto} (${item.colegioNombre})`,
+          talla: item.talla,
+          tipo: 'salida_venta',
+          cantidad: -item.cantidad,
+          stockAnterior: item.stockDisponible,
+          stockNuevo: nuevoStock,
+          motivo: `Venta POS #${ventaData.id.slice(0, 8)}`,
+          usuarioId: vendedorAsignado?.id || currentUser?.id,
+          usuarioNombre: vendedorAsignado?.nombre || currentUser?.nombre || 'Cajero',
+        });
       }
 
       // 4. Preparar ticket para impresión y WhatsApp

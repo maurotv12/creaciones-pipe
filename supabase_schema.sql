@@ -25,16 +25,18 @@ CREATE TABLE IF NOT EXISTS productos (
     categoria_id UUID REFERENCES categorias(id) ON DELETE SET NULL,
     nombre TEXT NOT NULL,
     descripcion TEXT,
+    tipo_origen TEXT DEFAULT 'confeccion_propia', -- 'confeccion_propia', 'reventa'
     activo BOOLEAN DEFAULT true,
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
--- 4. Variantes de Talla, Precio y Stock
+-- 4. Variantes de Talla, Precio, Costo y Stock
 CREATE TABLE IF NOT EXISTS variantes (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     producto_id UUID REFERENCES productos(id) ON DELETE CASCADE,
     talla TEXT NOT NULL,
     precio NUMERIC(12, 2) NOT NULL,
+    costo_unitario NUMERIC(12, 2) DEFAULT 0,
     stock INT NOT NULL DEFAULT 0,
     stock_minimo INT DEFAULT 3,
     sku TEXT,
@@ -262,4 +264,28 @@ SET username = 'vendedor',
 WHERE id = (
     SELECT id FROM usuarios WHERE rol = 'vendedor' AND username IS NULL ORDER BY created_at LIMIT 1
 );
+
+-- 15. Fase 1 Inventario Financiero: Origen (Confección/Reventa), Costos Unitarios y Kardex Histórico
+ALTER TABLE productos ADD COLUMN IF NOT EXISTS tipo_origen TEXT DEFAULT 'confeccion_propia';
+ALTER TABLE variantes ADD COLUMN IF NOT EXISTS costo_unitario NUMERIC(12, 2) DEFAULT 0;
+ALTER TABLE detalles_venta ADD COLUMN IF NOT EXISTS costo_unitario NUMERIC(12, 2) DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS movimientos_inventario (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    variante_id UUID REFERENCES variantes(id) ON DELETE CASCADE,
+    producto_id UUID REFERENCES productos(id) ON DELETE CASCADE,
+    producto_nombre TEXT NOT NULL,
+    talla TEXT NOT NULL,
+    tipo TEXT NOT NULL, -- 'entrada_inicial', 'entrada_lote', 'ajuste_conteo', 'ajuste_manual', 'salida_venta', 'entrada_anulacion'
+    cantidad INT NOT NULL,
+    stock_anterior INT NOT NULL,
+    stock_nuevo INT NOT NULL,
+    motivo TEXT,
+    usuario_id UUID,
+    usuario_nombre TEXT,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+ALTER TABLE movimientos_inventario ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Acceso total movimientos_inventario" ON movimientos_inventario FOR ALL USING (true) WITH CHECK (true);
 
