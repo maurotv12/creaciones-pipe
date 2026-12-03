@@ -17,11 +17,14 @@ import {
   Calculator,
   ArrowUpCircle,
   ArrowDownCircle,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Wrench,
+  CheckCircle2,
+  XCircle
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { Colegio, Categoria, Producto, Variante, MovimientoInventario } from '@/lib/types';
-import { formatCurrency, formatDateTime, sortVariantes } from '@/lib/formatters';
+import { Colegio, Categoria, Producto, Variante, MovimientoInventario, PrendaRevision } from '@/lib/types';
+import { formatCurrency, formatDateTime, sortVariantes, formatNumeroVenta } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
 import { useAuth } from '@/lib/authContext';
 import { PinLoginModal } from './PinLoginModal';
@@ -251,9 +254,19 @@ export const InventarioModule: React.FC = () => {
   const [kardexSearch, setKardexSearch] = useState('');
   const [kardexTipoFiltro, setKardexTipoFiltro] = useState('todos');
 
+  // Modal Prendas en Arreglo / Revisión (Solo Admin)
+  const [showRevisionModal, setShowRevisionModal] = useState(false);
+  const [prendasRevision, setPrendasRevision] = useState<PrendaRevision[]>([]);
+  const [loadingRevision, setLoadingRevision] = useState(false);
+  const [revisionFiltro, setRevisionFiltro] = useState<'pendiente_arreglo' | 'todas'>('pendiente_arreglo');
+  const [resolvingRevisionId, setResolvingRevisionId] = useState<string | null>(null);
+
   useEffect(() => {
     loadAll();
-  }, []);
+    if (isAdmin) {
+      loadRevision();
+    }
+  }, [isAdmin]);
 
   const loadAll = async () => {
     setLoading(true);
@@ -313,6 +326,133 @@ export const InventarioModule: React.FC = () => {
       console.error('Error en Kardex:', err);
     } finally {
       setLoadingKardex(false);
+    }
+  };
+
+  const loadRevision = async () => {
+    setLoadingRevision(true);
+    try {
+      const { data, error } = await supabase
+        .from('prendas_revision')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(100);
+
+      if (error) {
+        console.warn('Aviso prendas_revision:', error.message);
+        setPrendasRevision([]);
+      } else if (data) {
+        setPrendasRevision(data as PrendaRevision[]);
+      }
+    } catch (err) {
+      console.warn('No se pudo cargar prendas en revisión:', err);
+    } finally {
+      setLoadingRevision(false);
+    }
+  };
+
+  const handleReingresarArreglo = async (rev: PrendaRevision) => {
+    if (!isAdmin) return;
+    setResolvingRevisionId(rev.id);
+    try {
+      let stockAnterior = 0;
+      let stockNuevo = rev.cantidad;
+      let productoId = rev.producto_id || '';
+
+      if (rev.variante_id) {
+        const { data: varRow, error: varErr } = await supabase
+          .from('variantes')
+          .select('stock, producto_id')
+          .eq('id', rev.variante_id)
+          .single();
+
+        if (varErr || !varRow) {
+          throw new Error('No se encontró la talla en el inventario para reingresar.');
+        }
+        stockAnterior = varRow.stock || 0;
+        stockNuevo = stockAnterior + rev.cantidad;
+        productoId = varRow.producto_id || productoId;
+
+        const { error: updVarErr } = await supabase
+          .from('variantes')
+          .update({ stock: stockNuevo })
+          .eq('id', rev.variante_id);
+
+        if (updVarErr) throw updVarErr;
+
+        await registrarMovimientoInventario({
+          varianteId: rev.variante_id,
+          productoId,
+          productoNombre: rev.producto_nombre,
+          talla: rev.talla,
+          tipo: 'reingreso_arreglo',
+          cantidad: rev.cantidad,
+          stockAnterior,
+          stockNuevo,
+          motivo: `Reingreso tras arreglo (${rev.numero_venta ? formatNumeroVenta(rev.numero_venta) : 'Devolución'})`,
+          usuarioId: currentUser?.id,
+          usuarioNombre: currentUser?.nombre || 'Administrador',
+        });
+      }
+
+      const { error: revErr } = await supabase
+        .from('prendas_revision')
+        .update({
+          estado: 'reingresada',
+          resuelto_por: currentUser?.nombre || 'Administrador',
+          resuelto_at: new Date().toISOString(),
+        })
+        .eq('id', rev.id);
+
+      if (revErr) throw revErr;
+
+      await Promise.all([loadRevision(), loadAll()]);
+    } catch (err: any) {
+      alert('Error al reingresar prenda arreglada: ' + err.message);
+    } finally {
+      setResolvingRevisionId(null);
+    }
+  };
+
+  const handleMarcarPerdidaTotal = async (rev: PrendaRevision) => {
+    if (!isAdmin) return;
+    if (!confirm(`¿Confirmas marcar ${rev.cantidad}x ${rev.producto_nombre} (Talla ${rev.talla}) como pérdida total? No volverá al stock vendible.`)) {
+      return;
+    }
+    setResolvingRevisionId(rev.id);
+    try {
+      const { error } = await supabase
+        .from('prendas_revision')
+        .update({
+          estado: 'perdida_total',
+          resuelto_por: currentUser?.nombre || 'Administrador',
+          resuelto_at: new Date().toISOString(),
+        })
+        .eq('id', rev.id);
+
+      if (error) throw error;
+
+      if (rev.variante_id && rev.producto_id) {
+        await registrarMovimientoInventario({
+          varianteId: rev.variante_id,
+          productoId: rev.producto_id,
+          productoNombre: rev.producto_nombre,
+          talla: rev.talla,
+          tipo: 'devolucion_merma',
+          cantidad: 0,
+          stockAnterior: 0,
+          stockNuevo: 0,
+          motivo: `Baja definitiva desde Revisión (${rev.motivo || 'Irreparable'})`,
+          usuarioId: currentUser?.id,
+          usuarioNombre: currentUser?.nombre || 'Administrador',
+        });
+      }
+
+      await loadRevision();
+    } catch (err: any) {
+      alert('Error al marcar como pérdida total: ' + err.message);
+    } finally {
+      setResolvingRevisionId(null);
     }
   };
 
@@ -844,16 +984,34 @@ export const InventarioModule: React.FC = () => {
 
         <div className="flex items-center gap-2 flex-wrap">
           {isAdmin && (
-            <button
-              onClick={() => {
-                setShowKardexModal(true);
-                loadKardex();
-              }}
-              className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors"
-            >
-              <History className="w-4 h-4 text-slate-600" />
-              <span>Historial (Kardex)</span>
-            </button>
+            <>
+              <button
+                onClick={() => {
+                  setShowRevisionModal(true);
+                  loadRevision();
+                }}
+                className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-bold transition-colors"
+              >
+                <Wrench className="w-4 h-4 text-amber-600" />
+                <span>En Arreglo / Revisión</span>
+                {prendasRevision.filter((r) => r.estado === 'pendiente_arreglo').length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-black">
+                    {prendasRevision.filter((r) => r.estado === 'pendiente_arreglo').length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                onClick={() => {
+                  setShowKardexModal(true);
+                  loadKardex();
+                }}
+                className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition-colors"
+              >
+                <History className="w-4 h-4 text-slate-600" />
+                <span>Historial (Kardex)</span>
+              </button>
+            </>
           )}
 
           <button
@@ -1596,6 +1754,9 @@ export const InventarioModule: React.FC = () => {
                 <option value="ajuste_conteo">Ajustes por Conteo</option>
                 <option value="salida_venta">Salidas por Venta</option>
                 <option value="entrada_anulacion">Devoluciones / Anulaciones</option>
+                <option value="entrada_cambio">Entradas por Cambio</option>
+                <option value="salida_cambio">Salidas por Cambio</option>
+                <option value="reingreso_arreglo">Reingresos de Arreglo</option>
               </select>
             </div>
 
@@ -1631,6 +1792,12 @@ export const InventarioModule: React.FC = () => {
                         ajuste_manual: 'Ajuste Rápido',
                         salida_venta: 'Venta POS',
                         entrada_anulacion: 'Devolución Venta',
+                        entrada_cambio: 'Entrada Cambio',
+                        salida_cambio: 'Salida Cambio',
+                        entrada_devolucion: 'Devolución Stock',
+                        devolucion_arreglo: 'A Arreglo (Sin stock)',
+                        devolucion_merma: 'Pérdida Total',
+                        reingreso_arreglo: 'Reingreso Arreglada',
                       };
                       return (
                         <tr key={m.id} className="hover:bg-slate-50">
@@ -2052,6 +2219,150 @@ export const InventarioModule: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: PRENDAS EN ARREGLO / REVISIÓN Y PÉRDIDAS (SOLO ADMIN) */}
+      {showRevisionModal && isAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-3xl w-full p-6 border border-slate-200 space-y-4 my-auto max-h-[88vh] flex flex-col">
+            <div className="flex justify-between items-center border-b border-slate-100 pb-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600">
+                  Control de Calidad y Posventa
+                </span>
+                <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                  <Wrench className="w-5 h-5 text-amber-600" />
+                  <span>Prendas en Arreglo / Revisión y Pérdidas</span>
+                </h3>
+              </div>
+              <button
+                onClick={() => setShowRevisionModal(false)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRevisionFiltro('pendiente_arreglo')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                    revisionFiltro === 'pendiente_arreglo'
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  Pendientes de Arreglo ({prendasRevision.filter((r) => r.estado === 'pendiente_arreglo').length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRevisionFiltro('todas')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                    revisionFiltro === 'todas'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  Historial Completo ({prendasRevision.length})
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto border border-slate-200 rounded-2xl divide-y divide-slate-100">
+              {loadingRevision ? (
+                <div className="p-10 text-center text-xs text-slate-400">Cargando prendas...</div>
+              ) : prendasRevision.filter(
+                  (r) => revisionFiltro === 'todas' || r.estado === 'pendiente_arreglo'
+                ).length === 0 ? (
+                <div className="p-10 text-center text-slate-500 space-y-1">
+                  <Wrench className="w-10 h-10 mx-auto text-slate-300 mb-2" />
+                  <p className="text-sm font-bold">
+                    {revisionFiltro === 'pendiente_arreglo'
+                      ? 'No hay prendas pendientes por arreglar'
+                      : 'Sin registros de prendas en revisión'}
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    Las prendas devueltas para reparación o pérdida total aparecerán aquí separadas del stock vendible.
+                  </p>
+                </div>
+              ) : (
+                prendasRevision
+                  .filter((r) => revisionFiltro === 'todas' || r.estado === 'pendiente_arreglo')
+                  .map((rev) => (
+                    <div key={rev.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white hover:bg-slate-50">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-sm text-slate-900">
+                            {rev.cantidad}x {rev.producto_nombre}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold">
+                            Talla {rev.talla}
+                          </span>
+                          {rev.numero_venta && (
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                              Venta {formatNumeroVenta(rev.numero_venta)}
+                            </span>
+                          )}
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              rev.estado === 'pendiente_arreglo'
+                                ? 'bg-amber-100 text-amber-800'
+                                : rev.estado === 'reingresada'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-rose-100 text-rose-800'
+                            }`}
+                          >
+                            {rev.estado === 'pendiente_arreglo'
+                              ? 'En Arreglo'
+                              : rev.estado === 'reingresada'
+                                ? 'Reingresada a Stock'
+                                : 'Pérdida Total'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600">
+                          Motivo: {rev.motivo || 'Sin detalle'}
+                          {rev.costo_unitario && Number(rev.costo_unitario) > 0
+                            ? ` · Costo estimado: ${formatCurrency(Number(rev.costo_unitario) * rev.cantidad)}`
+                            : ''}
+                        </p>
+                        <p className="text-[10px] text-slate-400">
+                          Registrado: {formatDateTime(rev.created_at)} por {rev.registrado_por || 'Admin'}
+                          {rev.resuelto_at && rev.resuelto_por
+                            ? ` · Resuelto: ${formatDateTime(rev.resuelto_at)} por ${rev.resuelto_por}`
+                            : ''}
+                        </p>
+                      </div>
+
+                      {rev.estado === 'pendiente_arreglo' && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={resolvingRevisionId === rev.id}
+                            onClick={() => handleReingresarArreglo(rev)}
+                            className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Reingresar a Stock</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={resolvingRevisionId === rev.id}
+                            onClick={() => handleMarcarPerdidaTotal(rev)}
+                            className="px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            <span>Pérdida Total</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -62,6 +62,7 @@ export interface MovimientoCaja {
 
 export interface Venta {
   id: string;
+  numero_venta?: number | null;
   sesion_caja_id?: string | null;
   vendedor_id?: string | null;
   vendedor_nombre?: string | null;
@@ -71,14 +72,63 @@ export interface Venta {
   metodo_pago: 'efectivo' | 'transferencia' | 'mixto';
   total: number;
   monto_recibido?: number | null;
+  monto_efectivo?: number | null;
+  monto_transferencia?: number | null;
   cambio?: number | null;
-  estado?: 'completada' | 'anulada';
+  estado?: 'completada' | 'con_cambio' | 'devolucion_parcial' | 'devolucion_total' | 'anulada';
   motivo_anulacion?: string | null;
   anulada_at?: string | null;
   anulada_por?: string | null;
   created_at: string;
   detalles?: DetalleVenta[];
   detalles_venta?: DetalleVenta[];
+  ajustes_venta?: AjusteVenta[];
+}
+
+export interface AjusteItemResumen {
+  variante_id?: string | null;
+  producto_id?: string | null;
+  nombre_producto: string;
+  talla: string;
+  cantidad: number;
+  valor_unitario: number;
+  subtotal: number;
+  condicion?: 'buen_estado' | 'arreglo' | 'perdida_total';
+}
+
+export interface AjusteVenta {
+  id: string;
+  venta_id: string;
+  numero_venta?: number | null;
+  sesion_caja_id?: string | null;
+  tipo: 'cambio' | 'devolucion_parcial' | 'devolucion_total';
+  items_devueltos: AjusteItemResumen[];
+  items_entregados: AjusteItemResumen[];
+  diferencia_monto: number;
+  metodo_pago: 'efectivo' | 'transferencia' | 'ninguno';
+  motivo: string;
+  autorizado_por?: string | null;
+  registrado_por?: string | null;
+  created_at: string;
+}
+
+export interface PrendaRevision {
+  id: string;
+  venta_id?: string | null;
+  numero_venta?: number | null;
+  ajuste_id?: string | null;
+  variante_id?: string | null;
+  producto_id?: string | null;
+  producto_nombre: string;
+  talla: string;
+  cantidad: number;
+  costo_unitario?: number | null;
+  estado: 'pendiente_arreglo' | 'reingresada' | 'perdida_total';
+  motivo?: string | null;
+  registrado_por?: string | null;
+  resuelto_por?: string | null;
+  resuelto_at?: string | null;
+  created_at: string;
 }
 
 export interface DetalleVenta {
@@ -106,7 +156,13 @@ export interface MovimientoInventario {
     | 'ajuste_conteo'
     | 'ajuste_manual'
     | 'salida_venta'
-    | 'entrada_anulacion';
+    | 'entrada_anulacion'
+    | 'entrada_cambio'
+    | 'salida_cambio'
+    | 'entrada_devolucion'
+    | 'devolucion_arreglo'
+    | 'devolucion_merma'
+    | 'reingreso_arreglo';
   cantidad: number;
   stock_anterior: number;
   stock_nuevo: number;

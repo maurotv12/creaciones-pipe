@@ -96,3 +96,41 @@ export function sortVariantes<T extends { talla: string; id?: string }>(
     return (a.id || '').localeCompare(b.id || '');
   });
 }
+
+export function formatNumeroVenta(numero?: number | null, fallbackId?: string): string {
+  if (numero !== undefined && numero !== null && numero > 0) {
+    return `#${String(numero).padStart(4, '0')}`;
+  }
+  if (fallbackId) {
+    return `#${fallbackId.slice(0, 6).toUpperCase()}`;
+  }
+  return '#----';
+}
+
+export function getDesglosePagoVenta(v: {
+  metodo_pago: string;
+  total: number;
+  monto_efectivo?: number | null;
+  monto_transferencia?: number | null;
+  cambio?: number | null;
+}): { efectivo: number; transferencia: number } {
+  if (v.metodo_pago === 'transferencia') {
+    return { efectivo: 0, transferencia: v.total };
+  }
+  if (v.metodo_pago === 'efectivo') {
+    return { efectivo: v.total, transferencia: 0 };
+  }
+  // Método mixto
+  if (
+    v.monto_efectivo !== undefined &&
+    v.monto_efectivo !== null &&
+    v.monto_transferencia !== undefined &&
+    v.monto_transferencia !== null
+  ) {
+    const transf = Math.max(0, Number(v.monto_transferencia) || 0);
+    const efecNeto = Math.max(0, (Number(v.monto_efectivo) || 0) - (Number(v.cambio) || 0));
+    return { efectivo: efecNeto, transferencia: transf };
+  }
+  // Fallback para ventas mixtas históricas previas al desglose
+  return { efectivo: v.total, transferencia: 0 };
+}

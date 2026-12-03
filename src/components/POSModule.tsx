@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Colegio, Producto, Variante, SesionCaja, ConfiguracionNegocio } from '@/lib/types';
-import { formatCurrency, sortVariantes } from '@/lib/formatters';
+import { formatCurrency, sortVariantes, formatNumeroVenta } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
@@ -63,6 +63,8 @@ export const POSModule: React.FC<POSModuleProps> = ({
   const [showCobroModal, setShowCobroModal] = useState(false);
   const [metodoPago, setMetodoPago] = useState<'efectivo' | 'transferencia' | 'mixto'>('efectivo');
   const [montoRecibido, setMontoRecibido] = useState<string>('');
+  const [montoEfectivoMixto, setMontoEfectivoMixto] = useState<string>('');
+  const [montoTransferenciaMixto, setMontoTransferenciaMixto] = useState<string>('');
   const [clienteNombre, setClienteNombre] = useState('');
   const [clienteTelefono, setClienteTelefono] = useState('');
   const [processingVenta, setProcessingVenta] = useState(false);
@@ -196,7 +198,16 @@ export const POSModule: React.FC<POSModuleProps> = ({
   );
   const totalVenta = Math.max(0, subtotalBruto - totalDescuentos);
   const numMontoRecibido = parseFloat(montoRecibido) || 0;
-  const cambio = metodoPago === 'efectivo' && numMontoRecibido >= totalVenta ? numMontoRecibido - totalVenta : 0;
+  const numMixtoEfectivo = Math.max(0, parseFloat(montoEfectivoMixto) || 0);
+  const numMixtoTransferencia = Math.max(0, parseFloat(montoTransferenciaMixto) || 0);
+  const totalRecibidoMixto = numMixtoEfectivo + numMixtoTransferencia;
+  const faltanteMixto = Math.max(0, totalVenta - totalRecibidoMixto);
+  const cambio =
+    metodoPago === 'efectivo' && numMontoRecibido >= totalVenta
+      ? numMontoRecibido - totalVenta
+      : metodoPago === 'mixto' && totalRecibidoMixto >= totalVenta
+        ? totalRecibidoMixto - totalVenta
+        : 0;
 
   // Filtrado de productos
   const filteredProductos = productos.filter((p) => {
@@ -218,9 +229,34 @@ export const POSModule: React.FC<POSModuleProps> = ({
       alert('El monto en efectivo recibido es menor al total de la venta.');
       return;
     }
+    if (metodoPago === 'mixto' && totalRecibidoMixto < totalVenta) {
+      alert(
+        `En pago mixto la suma de Efectivo y Transferencia (${formatCurrency(totalRecibidoMixto)}) es menor al total de la venta (${formatCurrency(totalVenta)}).`
+      );
+      return;
+    }
 
     setProcessingVenta(true);
     try {
+      const efectivoFinal =
+        metodoPago === 'efectivo'
+          ? numMontoRecibido || totalVenta
+          : metodoPago === 'mixto'
+            ? numMixtoEfectivo
+            : 0;
+      const transferenciaFinal =
+        metodoPago === 'transferencia'
+          ? totalVenta
+          : metodoPago === 'mixto'
+            ? numMixtoTransferencia
+            : 0;
+      const montoRecibidoFinal =
+        metodoPago === 'efectivo'
+          ? numMontoRecibido || totalVenta
+          : metodoPago === 'mixto'
+            ? totalRecibidoMixto
+            : totalVenta;
+
       // 1. Crear registro de venta vinculado a la caja destino y vendedor asignado
       const ventaPayload: any = {
         sesion_caja_id: cajaDestino.id,
@@ -231,7 +267,9 @@ export const POSModule: React.FC<POSModuleProps> = ({
         cliente_telefono: clienteTelefono.trim() || null,
         metodo_pago: metodoPago,
         total: totalVenta,
-        monto_recibido: metodoPago === 'efectivo' ? (numMontoRecibido || totalVenta) : totalVenta,
+        monto_recibido: montoRecibidoFinal,
+        monto_efectivo: efectivoFinal,
+        monto_transferencia: transferenciaFinal,
         cambio: cambio,
         estado: 'completada',
       };
@@ -247,12 +285,16 @@ export const POSModule: React.FC<POSModuleProps> = ({
         ventaError &&
         (ventaError.message?.includes('estado') ||
           ventaError.message?.includes('vendedor_id') ||
+          ventaError.message?.includes('monto_efectivo') ||
+          ventaError.message?.includes('monto_transferencia') ||
           ventaError.code === 'PGRST204')
       ) {
         delete ventaPayload.estado;
         delete ventaPayload.vendedor_id;
         delete ventaPayload.vendedor_nombre;
         delete ventaPayload.registrado_por_nombre;
+        delete ventaPayload.monto_efectivo;
+        delete ventaPayload.monto_transferencia;
         const retry = await supabase.from('ventas').insert(ventaPayload).select().single();
         ventaData = retry.data;
         ventaError = retry.error;
@@ -307,7 +349,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
           cantidad: -item.cantidad,
           stockAnterior: item.stockDisponible,
           stockNuevo: nuevoStock,
-          motivo: `Venta POS #${ventaData.id.slice(0, 8)}`,
+          motivo: `Venta POS ${formatNumeroVenta(ventaData.numero_venta, ventaData.id)}`,
           usuarioId: vendedorAsignado?.id || currentUser?.id,
           usuarioNombre: vendedorAsignado?.nombre || currentUser?.nombre || 'Cajero',
         });
@@ -316,6 +358,8 @@ export const POSModule: React.FC<POSModuleProps> = ({
       // 4. Preparar ticket para impresión y WhatsApp
       setTicketParaImprimir({
         tipo: 'venta',
+        ventaId: ventaData.id,
+        numeroVenta: ventaData.numero_venta,
         fecha: new Date().toISOString(),
         clienteNombre: clienteNombre || undefined,
         clienteTelefono: clienteTelefono || undefined,
@@ -333,7 +377,9 @@ export const POSModule: React.FC<POSModuleProps> = ({
         }),
         metodoPago,
         total: totalVenta,
-        montoRecibido: metodoPago === 'efectivo' ? (numMontoRecibido || totalVenta) : totalVenta,
+        montoRecibido: montoRecibidoFinal,
+        montoEfectivo: efectivoFinal,
+        montoTransferencia: transferenciaFinal,
         cambio: cambio,
       });
 
@@ -342,6 +388,8 @@ export const POSModule: React.FC<POSModuleProps> = ({
       setClienteNombre('');
       setClienteTelefono('');
       setMontoRecibido('');
+      setMontoEfectivoMixto('');
+      setMontoTransferenciaMixto('');
       setShowCobroModal(false);
 
       // Recargar catálogo actualizado
@@ -786,7 +834,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
                     }`}
                   >
                     <CreditCard className="w-5 h-5" />
-                    <span>Mixto/Otro</span>
+                    <span>Mixto</span>
                   </button>
                 </div>
               </div>
@@ -838,6 +886,87 @@ export const POSModule: React.FC<POSModuleProps> = ({
                       <span className="text-xl font-black">{formatCurrency(cambio)}</span>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Si es Mixto: 2 campos (Efectivo + Transferencia) con autocompletar resto y cálculo de cambio */}
+              {metodoPago === 'mixto' && (
+                <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-bold text-slate-600 flex items-center gap-1">
+                          <Banknote className="w-3.5 h-3.5 text-emerald-600" />
+                          Efectivo
+                        </label>
+                        {totalVenta - numMixtoTransferencia > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMontoEfectivoMixto(String(Math.max(0, totalVenta - numMixtoTransferencia)))
+                            }
+                            className="text-[10px] font-bold text-blue-600 hover:text-blue-700 underline"
+                          >
+                            Completar ({formatCurrency(Math.max(0, totalVenta - numMixtoTransferencia))})
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="0"
+                        value={montoEfectivoMixto}
+                        onChange={(e) => setMontoEfectivoMixto(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-base font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="text-xs font-bold text-slate-600 flex items-center gap-1">
+                          <Smartphone className="w-3.5 h-3.5 text-indigo-600" />
+                          Transferencia
+                        </label>
+                        {totalVenta - numMixtoEfectivo > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMontoTransferenciaMixto(String(Math.max(0, totalVenta - numMixtoEfectivo)))
+                            }
+                            className="text-[10px] font-bold text-blue-600 hover:text-blue-700 underline"
+                          >
+                            Completar ({formatCurrency(Math.max(0, totalVenta - numMixtoEfectivo))})
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="0"
+                        value={montoTransferenciaMixto}
+                        onChange={(e) => setMontoTransferenciaMixto(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl text-base font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-200 space-y-1 text-xs">
+                    <div className="flex justify-between items-center text-slate-600">
+                      <span className="font-semibold">Total recibido (Efectivo + Transf.):</span>
+                      <span className="font-black text-slate-900">{formatCurrency(totalRecibidoMixto)}</span>
+                    </div>
+                    {faltanteMixto > 0 ? (
+                      <div className="flex justify-between items-center text-rose-600">
+                        <span className="font-bold">Falta por cubrir:</span>
+                        <span className="font-black">{formatCurrency(faltanteMixto)}</span>
+                      </div>
+                    ) : (
+                      <div className="flex justify-between items-center text-emerald-700 pt-1">
+                        <span className="font-bold uppercase">Cambio / Vueltos:</span>
+                        <span className="text-lg font-black">{formatCurrency(cambio)}</span>
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 

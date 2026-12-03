@@ -217,6 +217,7 @@ function AppContent() {
 
         {currentTab === 'ventas' && (
           <VentasModule
+            sesionActiva={sesionActiva}
             config={config}
             onRefreshData={() => loadGlobalState(currentUser.id)}
           />

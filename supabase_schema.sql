@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS movimientos_caja (
 -- 7. Ventas Directas (Punto de Venta / Mostrador)
 CREATE TABLE IF NOT EXISTS ventas (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    numero_venta SERIAL,
     sesion_caja_id UUID REFERENCES sesiones_caja(id) ON DELETE SET NULL,
     vendedor_id UUID,
     vendedor_nombre TEXT,
@@ -80,8 +81,10 @@ CREATE TABLE IF NOT EXISTS ventas (
     metodo_pago TEXT NOT NULL, -- 'efectivo', 'transferencia', 'mixto'
     total NUMERIC(12, 2) NOT NULL,
     monto_recibido NUMERIC(12, 2),
+    monto_efectivo NUMERIC(12, 2),
+    monto_transferencia NUMERIC(12, 2),
     cambio NUMERIC(12, 2),
-    estado TEXT DEFAULT 'completada', -- 'completada', 'anulada'
+    estado TEXT DEFAULT 'completada', -- 'completada', 'con_cambio', 'devolucion_parcial', 'anulada'
     motivo_anulacion TEXT,
     anulada_at TIMESTAMPTZ,
     anulada_por TEXT,
@@ -288,4 +291,49 @@ CREATE TABLE IF NOT EXISTS movimientos_inventario (
 
 ALTER TABLE movimientos_inventario ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Acceso total movimientos_inventario" ON movimientos_inventario FOR ALL USING (true) WITH CHECK (true);
+
+-- 16. Cambios, Devoluciones, Pagos Mixtos Exactos, Número de Venta y Bandeja de Arreglos
+ALTER TABLE ventas ADD COLUMN IF NOT EXISTS numero_venta SERIAL;
+ALTER TABLE ventas ADD COLUMN IF NOT EXISTS monto_efectivo NUMERIC(12, 2);
+ALTER TABLE ventas ADD COLUMN IF NOT EXISTS monto_transferencia NUMERIC(12, 2);
+
+CREATE TABLE IF NOT EXISTS ajustes_venta (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    venta_id UUID REFERENCES ventas(id) ON DELETE CASCADE,
+    numero_venta BIGINT,
+    sesion_caja_id UUID REFERENCES sesiones_caja(id) ON DELETE SET NULL,
+    tipo TEXT NOT NULL, -- 'cambio', 'devolucion_parcial', 'devolucion_total'
+    items_devueltos JSONB NOT NULL DEFAULT '[]'::jsonb,
+    items_entregados JSONB NOT NULL DEFAULT '[]'::jsonb,
+    diferencia_monto NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    metodo_pago TEXT NOT NULL DEFAULT 'ninguno', -- 'efectivo', 'transferencia', 'ninguno'
+    motivo TEXT NOT NULL,
+    autorizado_por TEXT,
+    registrado_por TEXT,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS prendas_revision (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    venta_id UUID REFERENCES ventas(id) ON DELETE SET NULL,
+    numero_venta BIGINT,
+    ajuste_id UUID REFERENCES ajustes_venta(id) ON DELETE SET NULL,
+    variante_id UUID REFERENCES variantes(id) ON DELETE SET NULL,
+    producto_id UUID REFERENCES productos(id) ON DELETE SET NULL,
+    producto_nombre TEXT NOT NULL,
+    talla TEXT NOT NULL,
+    cantidad INT NOT NULL DEFAULT 1,
+    costo_unitario NUMERIC(12, 2) DEFAULT 0,
+    estado TEXT NOT NULL DEFAULT 'pendiente_arreglo', -- 'pendiente_arreglo', 'reingresada', 'perdida_total'
+    motivo TEXT,
+    registrado_por TEXT,
+    resuelto_por TEXT,
+    resuelto_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+ALTER TABLE ajustes_venta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE prendas_revision ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Acceso total ajustes_venta" ON ajustes_venta FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total prendas_revision" ON prendas_revision FOR ALL USING (true) WITH CHECK (true);
 

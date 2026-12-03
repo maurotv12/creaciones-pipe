@@ -86,7 +86,12 @@ export const AdminAnalyticsPanel: React.FC<AdminAnalyticsPanelProps> = ({
     >();
 
     for (const v of ventasPeriodo) {
-      ingresosNetos += v.total;
+      const ajustesDelta = (v.ajustes_venta || []).reduce(
+        (acc, a) => acc + (Number(a.diferencia_monto) || 0),
+        0
+      );
+      const netoVenta = v.total + ajustesDelta;
+      ingresosNetos += netoVenta;
       const vendNombre = v.vendedor_nombre || 'Sin asignar';
       const vendEntry = porVendedor.get(vendNombre) || {
         nombre: vendNombre,
@@ -95,7 +100,7 @@ export const AdminAnalyticsPanel: React.FC<AdminAnalyticsPanelProps> = ({
         descuentos: 0,
       };
       vendEntry.ventas += 1;
-      vendEntry.total += v.total;
+      vendEntry.total += netoVenta;
 
       const items = v.detalles || v.detalles_venta || [];
       for (const d of items) {

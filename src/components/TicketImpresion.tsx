@@ -3,11 +3,13 @@
 import React from 'react';
 import { Printer, MessageCircle, X, CheckCircle2 } from 'lucide-react';
 import { ConfiguracionNegocio } from '@/lib/types';
-import { formatCurrency, formatDateTime, formatDate, generateWhatsAppLink } from '@/lib/formatters';
+import { formatCurrency, formatDateTime, formatDate, generateWhatsAppLink, formatNumeroVenta } from '@/lib/formatters';
 
 export interface TicketData {
   tipo: 'venta' | 'pedido' | 'cierre_caja';
   titulo?: string;
+  numeroVenta?: number | null;
+  ventaId?: string;
   fecha: string;
   clienteNombre?: string;
   clienteTelefono?: string;
@@ -25,7 +27,10 @@ export interface TicketData {
   metodoPago?: string;
   total?: number;
   montoRecibido?: number;
+  montoEfectivo?: number | null;
+  montoTransferencia?: number | null;
   cambio?: number;
+  notasAjuste?: string;
   // Para pedidos
   descripcionPrenda?: string;
   tallaOMedidas?: string;
@@ -73,7 +78,8 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
 
     if (data.tipo === 'venta') {
       const totalDescuentos = data.items?.reduce((acc, item) => acc + (item.descuento || 0) * item.cantidad, 0) || 0;
-      msg += `🧾 *COMPROBANTE DE COMPRA*\n`;
+      const numStr = (data.numeroVenta || data.ventaId) ? ` ${formatNumeroVenta(data.numeroVenta, data.ventaId)}` : '';
+      msg += `🧾 *COMPROBANTE DE COMPRA${numStr}*\n`;
       msg += `📅 Fecha: ${formatDateTime(data.fecha)}\n`;
       if (data.vendedorNombre) msg += `🏷️ Atendido por: ${data.vendedorNombre}\n`;
       if (data.clienteNombre) msg += `👤 Cliente: ${data.clienteNombre}\n`;
@@ -94,8 +100,15 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
       }
       msg += `*TOTAL: ${formatCurrency(data.total || 0)}*\n`;
       msg += `💳 Pago: ${data.metodoPago?.toUpperCase() || 'EFECTIVO'}\n`;
+      if (data.metodoPago === 'mixto' && (data.montoEfectivo || data.montoTransferencia)) {
+        msg += `   • Efectivo: ${formatCurrency(data.montoEfectivo || 0)}\n`;
+        msg += `   • Transferencia: ${formatCurrency(data.montoTransferencia || 0)}\n`;
+      }
       if (data.cambio && data.cambio > 0) {
         msg += `💵 Cambio: ${formatCurrency(data.cambio)}\n`;
+      }
+      if (data.notasAjuste) {
+        msg += `🔄 Nota: ${data.notasAjuste}\n`;
       }
     } else if (data.tipo === 'pedido') {
       msg += `✂️ *COMPROBANTE DE PEDIDO / ENCARGO*\n`;
@@ -163,7 +176,12 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
             {/* CUERPO: VENTA */}
             {data.tipo === 'venta' && (
               <>
-                <div className="text-center font-bold mb-2">TICKET DE COMPRA</div>
+                <div className="text-center font-bold mb-2">
+                  TICKET DE COMPRA{' '}
+                  {(data.numeroVenta || data.ventaId) && (
+                    <span>{formatNumeroVenta(data.numeroVenta, data.ventaId)}</span>
+                  )}
+                </div>
                 {data.vendedorNombre && (
                   <p className="mb-1 text-[11px]">Atendido por: {data.vendedorNombre}</p>
                 )}
@@ -229,6 +247,18 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
                     <span>Método de pago:</span>
                     <span className="uppercase">{data.metodoPago || 'Efectivo'}</span>
                   </div>
+                  {data.metodoPago === 'mixto' && (data.montoEfectivo !== undefined || data.montoTransferencia !== undefined) && (
+                    <div className="pl-2 text-[10px] text-slate-600 space-y-0.5">
+                      <div className="flex justify-between">
+                        <span>• Efectivo:</span>
+                        <span>{formatCurrency(data.montoEfectivo || 0)}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span>• Transferencia:</span>
+                        <span>{formatCurrency(data.montoTransferencia || 0)}</span>
+                      </div>
+                    </div>
+                  )}
                   {data.montoRecibido ? (
                     <div className="flex justify-between">
                       <span>Recibido:</span>
@@ -241,6 +271,11 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
                       <span>{formatCurrency(data.cambio)}</span>
                     </div>
                   ) : null}
+                  {data.notasAjuste && (
+                    <div className="mt-2 pt-1.5 border-t border-dashed border-slate-300 text-[10px] text-slate-700">
+                      <strong>Nota ajuste:</strong> {data.notasAjuste}
+                    </div>
+                  )}
                 </div>
               </>
             )}

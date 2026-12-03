@@ -34,9 +34,10 @@ import {
   DetalleVenta,
   PedidoConfeccion,
   Usuario,
-  ConfiguracionNegocio
+  ConfiguracionNegocio,
+  AjusteVenta
 } from '@/lib/types';
-import { formatCurrency, formatDateTime, sortVariantes } from '@/lib/formatters';
+import { formatCurrency, formatDateTime, sortVariantes, formatNumeroVenta, getDesglosePagoVenta } from '@/lib/formatters';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 import { BulkPriceEditor } from './BulkPriceEditor';
@@ -105,13 +106,22 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   const loadAllAdminData = async () => {
     setLoading(true);
     try {
-      const [colRes, catRes, prodRes, venRes, pedRes] = await Promise.all([
+      const [colRes, catRes, prodRes, venResRaw, pedRes] = await Promise.all([
         supabase.from('colegios').select('*').order('nombre'),
         supabase.from('categorias').select('*').order('nombre'),
         supabase.from('productos').select('*, colegios(*), categorias(*), variantes(*)').order('nombre'),
-        supabase.from('ventas').select('*, detalles_venta(*)').order('created_at', { ascending: false }).limit(500),
+        supabase.from('ventas').select('*, detalles_venta(*), ajustes_venta(*)').order('created_at', { ascending: false }).limit(500),
         supabase.from('pedidos_confeccion').select('*'),
       ]);
+
+      let venRes = venResRaw;
+      if (venRes.error) {
+        venRes = await supabase
+          .from('ventas')
+          .select('*, detalles_venta(*)')
+          .order('created_at', { ascending: false })
+          .limit(500);
+      }
 
       if (colRes.data) setColegios(colRes.data);
       if (catRes.data) setCategorias(catRes.data);
@@ -125,10 +135,12 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       if (venRes.data) {
         const normalized = (venRes.data as any[]).map((v) => {
           const items: DetalleVenta[] = v.detalles_venta || v.detalles || [];
+          const ajustes: AjusteVenta[] = v.ajustes_venta || [];
           return {
             ...v,
             detalles: items,
             detalles_venta: items,
+            ajustes_venta: ajustes,
           };
         });
         setVentas(normalized);
@@ -418,13 +430,29 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   // CALCULOS PARA EL DASHBOARD FINANCIERO
   // ==========================================
   const ventasValidas = ventas.filter((v) => v.estado !== 'anulada');
-  const totalVentasHistorico = ventasValidas.reduce((acc, v) => acc + v.total, 0);
-  const totalVentasEfectivo = ventasValidas
-    .filter((v) => v.metodo_pago === 'efectivo' || v.metodo_pago === 'mixto')
-    .reduce((acc, v) => acc + v.total, 0);
-  const totalVentasTransferencia = ventasValidas
-    .filter((v) => v.metodo_pago === 'transferencia')
-    .reduce((acc, v) => acc + v.total, 0);
+  const getVentaAdminNeto = (v: Venta) => {
+    const base = getDesglosePagoVenta(v);
+    const ajustes = v.ajustes_venta || [];
+    const deltaEf = ajustes
+      .filter((a) => a.metodo_pago === 'efectivo')
+      .reduce((acc, a) => acc + (Number(a.diferencia_monto) || 0), 0);
+    const deltaTr = ajustes
+      .filter((a) => a.metodo_pago === 'transferencia')
+      .reduce((acc, a) => acc + (Number(a.diferencia_monto) || 0), 0);
+    const efectivo = base.efectivo + deltaEf;
+    const transferencia = base.transferencia + deltaTr;
+    return { efectivo, transferencia, total: efectivo + transferencia };
+  };
+
+  const totalVentasEfectivo = ventasValidas.reduce(
+    (acc, v) => acc + getVentaAdminNeto(v).efectivo,
+    0
+  );
+  const totalVentasTransferencia = ventasValidas.reduce(
+    (acc, v) => acc + getVentaAdminNeto(v).transferencia,
+    0
+  );
+  const totalVentasHistorico = totalVentasEfectivo + totalVentasTransferencia;
 
   // Valor total del inventario en pesos a precio de venta (vitrina)
   const valorizacionInventario = productos.reduce((acc, prod) => {
@@ -660,13 +688,19 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                           {v.metodo_pago}
                         </td>
                         <td className="py-2.5 px-3 font-bold text-slate-900">
-                          {formatCurrency(v.total)}
+                          <div>{formatCurrency(v.estado === 'anulada' ? v.total : getVentaAdminNeto(v).total)}</div>
+                          <span className="text-[10px] font-semibold text-blue-600">
+                            {formatNumeroVenta(v.numero_venta, v.id)}
+                          </span>
                         </td>
                         <td className="py-2.5 px-3 text-right">
                           <button
                             onClick={() => {
+                              const desglose = getDesglosePagoVenta(v);
                               setTicketParaReimprimir({
                                 tipo: 'venta',
+                                ventaId: v.id,
+                                numeroVenta: v.numero_venta,
                                 fecha: v.created_at,
                                 clienteNombre: v.cliente_nombre || undefined,
                                 clienteTelefono: v.cliente_telefono || undefined,
@@ -674,6 +708,8 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                                 metodoPago: v.metodo_pago,
                                 total: v.total,
                                 montoRecibido: v.monto_recibido || v.total,
+                                montoEfectivo: v.monto_efectivo ?? desglose.efectivo,
+                                montoTransferencia: v.monto_transferencia ?? desglose.transferencia,
                                 cambio: v.cambio || 0,
                                 items: items.length > 0
                                   ? items.map((d) => ({

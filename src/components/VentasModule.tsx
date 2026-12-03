@@ -18,23 +18,27 @@ import {
   Banknote,
   X,
   Lock,
-  RotateCcw
+  RotateCcw,
+  RefreshCw,
+  AlertTriangle
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { Venta, DetalleVenta, ConfiguracionNegocio } from '@/lib/types';
-import { formatCurrency, formatDateTime } from '@/lib/formatters';
+import { Venta, DetalleVenta, ConfiguracionNegocio, SesionCaja, AjusteVenta } from '@/lib/types';
+import { formatCurrency, formatDateTime, formatNumeroVenta, getDesglosePagoVenta } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 import { PinLoginModal } from './PinLoginModal';
+import { CambioDevolucionModal } from './CambioDevolucionModal';
 
 interface VentasModuleProps {
+  sesionActiva?: SesionCaja | null;
   config: ConfiguracionNegocio | null;
   onRefreshData?: () => void;
 }
 
-export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshData }) => {
-  const { isAdmin, currentUser } = useAuth();
+export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null, config, onRefreshData }) => {
+  const { isAdmin, currentUser, usuarios } = useAuth();
 
   const [ventas, setVentas] = useState<Venta[]>([]);
   const [loading, setLoading] = useState(true);
@@ -45,45 +49,106 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
   const [fechaHasta, setFechaHasta] = useState('');
   const [metodoPagoFiltro, setMetodoPagoFiltro] = useState<string>('todos');
   const [estadoFiltro, setEstadoFiltro] = useState<string>('todas');
+  const [vendedorFiltro, setVendedorFiltro] = useState<string>('todos');
   const [searchQuery, setSearchQuery] = useState('');
 
   // Modales
   const [selectedVentaForDetail, setSelectedVentaForDetail] = useState<Venta | null>(null);
+  const [ventaParaAjuste, setVentaParaAjuste] = useState<Venta | null>(null);
   const [ticketParaImprimir, setTicketParaImprimir] = useState<TicketData | null>(null);
 
   // Anulación de venta
   const [ventaParaAnular, setVentaParaAnular] = useState<Venta | null>(null);
   const [motivoAnulacion, setMotivoAnulacion] = useState('');
+  const [condicionAnulacion, setCondicionAnulacion] = useState<'buen_estado' | 'arreglo' | 'perdida_total'>('buen_estado');
   const [showAdminPinModal, setShowAdminPinModal] = useState(false);
   const [authorizedAdminName, setAuthorizedAdminName] = useState<string | null>(null);
   const [anulando, setAnulando] = useState(false);
 
+  const getDateRangeIso = () => {
+    const now = new Date();
+    const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+
+    if (presetFecha === 'hoy') {
+      return { from: startOfToday.toISOString(), to: endOfToday.toISOString() };
+    }
+    if (presetFecha === 'ayer') {
+      const s = new Date(startOfToday);
+      s.setDate(s.getDate() - 1);
+      const e = new Date(endOfToday);
+      e.setDate(e.getDate() - 1);
+      return { from: s.toISOString(), to: e.toISOString() };
+    }
+    if (presetFecha === 'semana') {
+      const s = new Date(startOfToday);
+      s.setDate(s.getDate() - 7);
+      return { from: s.toISOString(), to: null };
+    }
+    if (presetFecha === 'mes') {
+      const s = new Date(now.getFullYear(), now.getMonth(), 1);
+      return { from: s.toISOString(), to: null };
+    }
+    if (presetFecha === 'personalizado') {
+      return {
+        from: fechaDesde ? new Date(fechaDesde + 'T00:00:00').toISOString() : null,
+        to: fechaHasta ? new Date(fechaHasta + 'T23:59:59').toISOString() : null,
+      };
+    }
+    return { from: null, to: null };
+  };
+
   useEffect(() => {
     loadVentas();
-  }, []);
+  }, [presetFecha, fechaDesde, fechaHasta]);
 
   const loadVentas = async () => {
     setLoading(true);
     try {
-      const { data, error } = await supabase
-        .from('ventas')
-        .select(`
-          *,
-          detalles_venta (*)
-        `)
-        .order('created_at', { ascending: false });
+      const { from, to } = getDateRangeIso();
+
+      const buildQuery = (withAjustes: boolean) => {
+        let q = supabase
+          .from('ventas')
+          .select(
+            withAjustes
+              ? `*, detalles_venta (*), ajustes_venta (*)`
+              : `*, detalles_venta (*)`
+          )
+          .order('created_at', { ascending: false });
+        if (from) q = q.gte('created_at', from);
+        if (to) q = q.lte('created_at', to);
+        if (presetFecha === 'todas') q = q.limit(300);
+        return q;
+      };
+
+      let { data, error } = await buildQuery(true);
+      if (error) {
+        // Fallback si aún no existe la tabla ajustes_venta en Supabase
+        const retry = await buildQuery(false);
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) throw error;
       if (data) {
         const normalized: Venta[] = (data as any[]).map((v) => {
           const items: DetalleVenta[] = v.detalles_venta || v.detalles || [];
+          const ajustes: AjusteVenta[] = (v.ajustes_venta || []).sort(
+            (a: AjusteVenta, b: AjusteVenta) =>
+              new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+          );
           return {
             ...v,
             detalles: items,
             detalles_venta: items,
+            ajustes_venta: ajustes,
           };
         });
         setVentas(normalized);
+        setSelectedVentaForDetail((prev) =>
+          prev ? normalized.find((n) => n.id === prev.id) || prev : null
+        );
       }
     } catch (err) {
       console.error('Error cargando ventas:', err);
@@ -135,52 +200,108 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
     return true;
   };
 
+  // Helper para calcular ingreso neto por venta considerando desglose mixto y ajustes_venta
+  const getNetoVenta = (v: Venta) => {
+    if (v.estado === 'anulada') {
+      return { efectivo: 0, transferencia: 0, total: 0 };
+    }
+    const base = getDesglosePagoVenta(v);
+    const ajustes = v.ajustes_venta || [];
+    const deltaEfectivo = ajustes
+      .filter((a) => a.metodo_pago === 'efectivo')
+      .reduce((acc, a) => acc + (Number(a.diferencia_monto) || 0), 0);
+    const deltaTransf = ajustes
+      .filter((a) => a.metodo_pago === 'transferencia')
+      .reduce((acc, a) => acc + (Number(a.diferencia_monto) || 0), 0);
+    const efectivo = base.efectivo + deltaEfectivo;
+    const transferencia = base.transferencia + deltaTransf;
+    return {
+      efectivo,
+      transferencia,
+      total: efectivo + transferencia,
+    };
+  };
+
   // Listado filtrado
   const filteredVentas = ventas.filter((v) => {
     const matchesFecha = matchesDatePreset(v.created_at);
     const matchesMetodo = metodoPagoFiltro === 'todos' || v.metodo_pago === metodoPagoFiltro;
-    
+
     // Estado
     const vEstado = v.estado || 'completada';
-    const matchesEstado = estadoFiltro === 'todas' || vEstado === estadoFiltro;
+    const matchesEstado =
+      estadoFiltro === 'todas' ||
+      (estadoFiltro === 'validas'
+        ? vEstado !== 'anulada'
+        : vEstado === estadoFiltro);
 
-    // Búsqueda libre
-    const query = searchQuery.toLowerCase();
+    // Vendedor
+    const matchesVendedor =
+      vendedorFiltro === 'todos' ||
+      v.vendedor_id === vendedorFiltro ||
+      v.vendedor_nombre === vendedorFiltro;
+
+    // Búsqueda libre (incluye número consecutivo #0001)
+    const query = searchQuery.trim().toLowerCase();
+    const numFormateado = formatNumeroVenta(v.numero_venta, v.id).toLowerCase();
+    const numPlano = v.numero_venta ? String(v.numero_venta) : '';
     const items = v.detalles || v.detalles_venta || [];
     const matchesSearch =
+      !query ||
+      numFormateado.includes(query) ||
+      numPlano === query.replace(/^#/, '') ||
       (v.cliente_nombre && v.cliente_nombre.toLowerCase().includes(query)) ||
       (v.cliente_telefono && v.cliente_telefono.includes(query)) ||
       (v.vendedor_nombre && v.vendedor_nombre.toLowerCase().includes(query)) ||
-      (items.some((d) => d.nombre_producto.toLowerCase().includes(query) || d.talla.toLowerCase().includes(query))) ||
+      items.some(
+        (d) =>
+          d.nombre_producto.toLowerCase().includes(query) ||
+          d.talla.toLowerCase().includes(query)
+      ) ||
       v.id.toLowerCase().includes(query);
 
-    return matchesFecha && matchesMetodo && matchesEstado && matchesSearch;
+    return matchesFecha && matchesMetodo && matchesEstado && matchesVendedor && matchesSearch;
   });
 
   // Métricas del período filtrado
-  const ventasCompletadas = filteredVentas.filter((v) => (v.estado || 'completada') === 'completada');
+  const ventasValidas = filteredVentas.filter((v) => v.estado !== 'anulada');
   const ventasAnuladas = filteredVentas.filter((v) => v.estado === 'anulada');
 
-  const totalFacturadoValido = ventasCompletadas.reduce((acc, v) => acc + v.total, 0);
-  const totalEfectivo = ventasCompletadas
-    .filter((v) => v.metodo_pago === 'efectivo' || v.metodo_pago === 'mixto')
-    .reduce((acc, v) => acc + v.total, 0);
-  const totalTransferencia = ventasCompletadas
-    .filter((v) => v.metodo_pago === 'transferencia')
-    .reduce((acc, v) => acc + v.total, 0);
+  const resumenNeto = ventasValidas.reduce(
+    (acc, v) => {
+      const n = getNetoVenta(v);
+      return {
+        total: acc.total + n.total,
+        efectivo: acc.efectivo + n.efectivo,
+        transferencia: acc.transferencia + n.transferencia,
+      };
+    },
+    { total: 0, efectivo: 0, transferencia: 0 }
+  );
+
+  const totalFacturadoValido = resumenNeto.total;
+  const totalEfectivo = resumenNeto.efectivo;
+  const totalTransferencia = resumenNeto.transferencia;
   const totalDineroAnulado = ventasAnuladas.reduce((acc, v) => acc + v.total, 0);
 
   // Iniciar flujo de anulación
   const handleSolicitarAnulacion = (venta: Venta) => {
+    if ((venta.ajustes_venta?.length || 0) > 0) {
+      alert(
+        'Esta venta ya tiene cambios o devoluciones parciales registradas. Usa el botón "Cambio / Devolución" para continuar ajustándola.'
+      );
+      return;
+    }
     setVentaParaAnular(venta);
     setMotivoAnulacion('');
+    setCondicionAnulacion('buen_estado');
     setAuthorizedAdminName(null);
     if (!isAdmin) {
       setShowAdminPinModal(true);
     }
   };
 
-  // Confirmar y procesar anulación con devolución automática de stock
+  // Confirmar y procesar anulación con devolución trazable de stock y validación de caja
   const handleConfirmarAnulacion = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ventaParaAnular) return;
@@ -189,62 +310,136 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
       return;
     }
 
+    const efectivoVenta = getDesglosePagoVenta(ventaParaAnular).efectivo;
+    const esTurnoDiferente = ventaParaAnular.sesion_caja_id !== sesionActiva?.id;
+    if (efectivoVenta > 0 && esTurnoDiferente && !sesionActiva) {
+      alert(
+        `Esta venta tuvo ${formatCurrency(efectivoVenta)} en efectivo en otro turno. Abre tu caja hoy antes de anularla para registrar la salida del dinero.`
+      );
+      return;
+    }
+
     setAnulando(true);
+    const numFmt = formatNumeroVenta(ventaParaAnular.numero_venta, ventaParaAnular.id);
+    const adminActor = authorizedAdminName || currentUser?.nombre || 'Administrador';
+
     try {
-      // 1. Marcar venta como anulada en Supabase
-      const { error: ventaError } = await supabase
+      // 1. Marcar venta como anulada condicionalmente en Supabase (evita doble anulación)
+      const { data: anuladaRow, error: ventaError } = await supabase
         .from('ventas')
         .update({
           estado: 'anulada',
           motivo_anulacion: motivoAnulacion.trim(),
           anulada_at: new Date().toISOString(),
-          anulada_por: authorizedAdminName || currentUser?.nombre || 'Administrador',
+          anulada_por: adminActor,
         })
-        .eq('id', ventaParaAnular.id);
+        .eq('id', ventaParaAnular.id)
+        .neq('estado', 'anulada')
+        .select()
+        .single();
 
-      if (ventaError) throw ventaError;
+      if (ventaError || !anuladaRow) {
+        alert('No se pudo anular: es posible que esta venta ya haya sido anulada desde otro dispositivo.');
+        loadVentas();
+        setVentaParaAnular(null);
+        return;
+      }
 
-      // 2. Devolver stock a cada variante de los productos vendidos y registrar en Kardex
+      // 2. Devolver stock (o enviar a revisión/merma) y registrar en Kardex
       if (ventaParaAnular.detalles && ventaParaAnular.detalles.length > 0) {
         for (const item of ventaParaAnular.detalles) {
           if (item.variante_id) {
-            // Consultar stock actual y producto_id
             const { data: varianteData } = await supabase
               .from('variantes')
-              .select('stock, producto_id')
+              .select('stock, producto_id, costo_unitario')
               .eq('id', item.variante_id)
               .single();
 
             if (varianteData) {
-              const stockRestaurado = varianteData.stock + item.cantidad;
-              await supabase
-                .from('variantes')
-                .update({ stock: stockRestaurado })
-                .eq('id', item.variante_id);
+              if (condicionAnulacion === 'buen_estado') {
+                const stockRestaurado = varianteData.stock + item.cantidad;
+                await supabase
+                  .from('variantes')
+                  .update({ stock: stockRestaurado })
+                  .eq('id', item.variante_id);
 
-              await registrarMovimientoInventario({
-                varianteId: item.variante_id,
-                productoId: varianteData.producto_id,
-                productoNombre: item.nombre_producto,
-                talla: item.talla,
-                tipo: 'entrada_anulacion',
-                cantidad: item.cantidad,
-                stockAnterior: varianteData.stock,
-                stockNuevo: stockRestaurado,
-                motivo: `Anulación venta #${ventaParaAnular.id.slice(0, 8)}: ${motivoAnulacion.trim()}`,
-                usuarioId: currentUser?.id,
-                usuarioNombre: authorizedAdminName || currentUser?.nombre || 'Administrador',
-              });
+                await registrarMovimientoInventario({
+                  varianteId: item.variante_id,
+                  productoId: varianteData.producto_id,
+                  productoNombre: item.nombre_producto,
+                  talla: item.talla,
+                  tipo: 'entrada_anulacion',
+                  cantidad: item.cantidad,
+                  stockAnterior: varianteData.stock,
+                  stockNuevo: stockRestaurado,
+                  motivo: `Anulación venta ${numFmt}: ${motivoAnulacion.trim()}`,
+                  usuarioId: currentUser?.id,
+                  usuarioNombre: adminActor,
+                });
+              } else {
+                const estadoRev =
+                  condicionAnulacion === 'arreglo' ? 'pendiente_arreglo' : 'perdida_total';
+
+                await supabase.from('prendas_revision').insert({
+                  venta_id: ventaParaAnular.id,
+                  numero_venta: ventaParaAnular.numero_venta || null,
+                  variante_id: item.variante_id,
+                  producto_id: varianteData.producto_id,
+                  producto_nombre: item.nombre_producto,
+                  talla: item.talla,
+                  cantidad: item.cantidad,
+                  costo_unitario: Number(varianteData.costo_unitario) || 0,
+                  estado: estadoRev,
+                  motivo: `Anulación ${numFmt}: ${motivoAnulacion.trim()}`,
+                  registrado_por: adminActor,
+                  resuelto_por: condicionAnulacion === 'perdida_total' ? adminActor : null,
+                  resuelto_at:
+                    condicionAnulacion === 'perdida_total' ? new Date().toISOString() : null,
+                });
+
+                await registrarMovimientoInventario({
+                  varianteId: item.variante_id,
+                  productoId: varianteData.producto_id,
+                  productoNombre: item.nombre_producto,
+                  talla: item.talla,
+                  tipo:
+                    condicionAnulacion === 'arreglo'
+                      ? 'devolucion_arreglo'
+                      : 'devolucion_merma',
+                  cantidad: 0,
+                  stockAnterior: varianteData.stock,
+                  stockNuevo: varianteData.stock,
+                  motivo: `Anulación ${numFmt} (${condicionAnulacion === 'arreglo' ? 'Para arreglo' : 'Pérdida total'}): ${motivoAnulacion.trim()}`,
+                  usuarioId: currentUser?.id,
+                  usuarioNombre: adminActor,
+                });
+              }
             }
           }
         }
+      }
+
+      // 3. Si tuvo efectivo y era de otro turno cerrado, registrar egreso en el turno abierto hoy
+      if (efectivoVenta > 0 && esTurnoDiferente && sesionActiva) {
+        await supabase.from('movimientos_caja').insert({
+          sesion_id: sesionActiva.id,
+          tipo: 'egreso',
+          concepto: `Anulación venta ${numFmt} (turno anterior): ${motivoAnulacion.trim()}`,
+          monto: efectivoVenta,
+        });
       }
 
       setVentaParaAnular(null);
       setMotivoAnulacion('');
       loadVentas();
       if (onRefreshData) onRefreshData();
-      alert('Venta anulada con éxito. Las prendas han sido devueltas al inventario.');
+      alert(
+        condicionAnulacion === 'buen_estado'
+          ? 'Venta anulada con éxito. Las prendas regresaron al inventario.'
+          : condicionAnulacion === 'arreglo'
+            ? 'Venta anulada. Las prendas pasaron a "En Arreglo / Revisión".'
+            : 'Venta anulada y prendas registradas como pérdida total.'
+      );
     } catch (err: any) {
       alert('Error al anular la venta: ' + err.message);
     } finally {
@@ -255,8 +450,16 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
   // Preparar ticket para imprimir
   const handlePrepararTicket = (v: Venta) => {
     const items = v.detalles || v.detalles_venta || [];
+    const desglose = getDesglosePagoVenta(v);
+    const notasAjuste = (v.ajustes_venta || []).map(
+      (a) =>
+        `${a.tipo === 'cambio' ? 'Cambio' : 'Devolución'} (${formatCurrency(Math.abs(a.diferencia_monto))}): ${a.motivo}`
+    );
+
     setTicketParaImprimir({
       tipo: 'venta',
+      ventaId: v.id,
+      numeroVenta: v.numero_venta,
       fecha: v.created_at,
       clienteNombre: v.cliente_nombre || undefined,
       clienteTelefono: v.cliente_telefono || undefined,
@@ -264,7 +467,10 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
       metodoPago: v.metodo_pago,
       total: v.total,
       montoRecibido: v.monto_recibido || v.total,
+      montoEfectivo: v.monto_efectivo ?? desglose.efectivo,
+      montoTransferencia: v.monto_transferencia ?? desglose.transferencia,
       cambio: v.cambio || 0,
+      notasAjuste: notasAjuste.length > 0 ? notasAjuste.join(' | ') : undefined,
       items: items.length > 0
         ? items.map((d) => ({
             nombre: d.nombre_producto,
@@ -319,7 +525,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
             {formatCurrency(totalFacturadoValido)}
           </div>
           <p className="text-[11px] text-emerald-600 font-semibold mt-0.5">
-            {ventasCompletadas.length} ventas válidas
+            {ventasValidas.length} ventas válidas (neto tras cambios)
           </p>
         </div>
 
@@ -408,8 +614,8 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
           </div>
         )}
 
-        {/* Filtros secundarios: Método de Pago, Estado y Buscador */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+        {/* Filtros secundarios: Método de Pago, Estado, Vendedor y Buscador */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
           
           {/* Método de pago */}
           <select
@@ -430,8 +636,28 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
             className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
           >
             <option value="todas">Todos los Estados</option>
-            <option value="completada">Solo Ventas Válidas</option>
+            <option value="validas">Todas las Válidas (sin anuladas)</option>
+            <option value="completada">Completadas sin ajustes</option>
+            <option value="con_cambio">Con Cambio de Prenda</option>
+            <option value="devolucion_parcial">Devolución Parcial</option>
+            <option value="devolucion_total">Devolución Total</option>
             <option value="anulada">Solo Ventas Anuladas</option>
+          </select>
+
+          {/* Vendedor */}
+          <select
+            value={vendedorFiltro}
+            onChange={(e) => setVendedorFiltro(e.target.value)}
+            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
+          >
+            <option value="todos">Todos los Vendedores</option>
+            {usuarios
+              .filter((u) => u.activo)
+              .map((u) => (
+                <option key={u.id} value={u.id}>
+                  Vendedor: {u.nombre}
+                </option>
+              ))}
           </select>
 
           {/* Buscador */}
@@ -439,7 +665,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              placeholder="Buscar cliente, teléfono o prenda..."
+              placeholder="Buscar # venta (#0001), cliente, teléfono o prenda..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
@@ -482,6 +708,9 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                   const esAnulada = v.estado === 'anulada';
                   const items = v.detalles || v.detalles_venta || [];
                   const totalPrendas = items.reduce((s, i) => s + i.cantidad, 0);
+                  const neto = getNetoVenta(v);
+                  const numVentaFmt = formatNumeroVenta(v.numero_venta, v.id);
+                  const tieneAjustes = (v.ajustes_venta?.length || 0) > 0;
 
                   return (
                     <tr
@@ -491,9 +720,12 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                       }`}
                     >
                       <td className="py-3 px-4 font-medium text-slate-800 whitespace-nowrap">
+                        <span className="inline-block text-[11px] font-black text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-lg mb-0.5">
+                          {numVentaFmt}
+                        </span>
                         <div>{formatDateTime(v.created_at)}</div>
                         {v.vendedor_nombre && (
-                          <span className="text-[10px] font-semibold text-blue-600 block mt-0.5">
+                          <span className="text-[10px] font-semibold text-slate-500 block mt-0.5">
                             Vendedor: {v.vendedor_nombre}
                           </span>
                         )}
@@ -550,19 +782,41 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                       </td>
 
                       <td className="py-3 px-4 uppercase font-bold text-[11px] text-slate-600">
-                        {v.metodo_pago}
+                        <div>{v.metodo_pago}</div>
+                        {v.metodo_pago === 'mixto' && (
+                          <span className="text-[10px] font-normal text-slate-400 normal-case block">
+                            Ef: {formatCurrency(getDesglosePagoVenta(v).efectivo)} · Tr: {formatCurrency(getDesglosePagoVenta(v).transferencia)}
+                          </span>
+                        )}
                       </td>
 
                       <td className={`py-3 px-4 font-black text-sm ${
                         esAnulada ? 'text-slate-400' : 'text-slate-900'
                       }`}>
-                        {formatCurrency(v.total)}
+                        <div>{formatCurrency(esAnulada ? v.total : neto.total)}</div>
+                        {!esAnulada && tieneAjustes && neto.total !== v.total && (
+                          <span className="text-[10px] font-semibold text-slate-400 block">
+                            Orig: {formatCurrency(v.total)}
+                          </span>
+                        )}
                       </td>
 
                       <td className="py-3 px-4 whitespace-nowrap">
                         {esAnulada ? (
                           <span className="inline-flex items-center gap-1 bg-rose-100 text-rose-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
                             <Ban className="w-3 h-3" /> Anulada
+                          </span>
+                        ) : v.estado === 'con_cambio' ? (
+                          <span className="inline-flex items-center gap-1 bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                            <RefreshCw className="w-3 h-3" /> Con Cambio
+                          </span>
+                        ) : v.estado === 'devolucion_parcial' ? (
+                          <span className="inline-flex items-center gap-1 bg-orange-100 text-orange-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                            <RotateCcw className="w-3 h-3" /> Dev. Parcial
+                          </span>
+                        ) : v.estado === 'devolucion_total' ? (
+                          <span className="inline-flex items-center gap-1 bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full text-[10px] font-bold">
+                            <RotateCcw className="w-3 h-3" /> Dev. Total
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full text-[10px] font-bold">
@@ -578,10 +832,21 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                           <button
                             onClick={() => setSelectedVentaForDetail(v)}
                             className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors"
-                            title="Ver desglose completo de prendas"
+                            title="Ver desglose completo de prendas e historial"
                           >
                             <Eye className="w-4 h-4" />
                           </button>
+
+                          {/* Cambio o Devolución */}
+                          {!esAnulada && v.estado !== 'devolucion_total' && (
+                            <button
+                              onClick={() => setVentaParaAjuste(v)}
+                              className="p-1.5 text-amber-600 hover:bg-amber-50 rounded-lg transition-colors"
+                              title="Registrar cambio de prenda/talla o devolución de dinero"
+                            >
+                              <RefreshCw className="w-4 h-4" />
+                            </button>
+                          )}
 
                           {/* Reimprimir en DigitalPOS */}
                           <button
@@ -592,12 +857,12 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                             <Printer className="w-4 h-4" />
                           </button>
 
-                          {/* Anular Venta (solo si no está anulada ya) */}
-                          {!esAnulada && (
+                          {/* Anular Venta (solo si no está anulada ni tiene cambios previos) */}
+                          {!esAnulada && !tieneAjustes && (
                             <button
                               onClick={() => handleSolicitarAnulacion(v)}
                               className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition-colors"
-                              title="Anular venta y reponer stock al inventario"
+                              title="Anular venta completa y devolver stock"
                             >
                               <Ban className="w-4 h-4" />
                             </button>
@@ -617,13 +882,13 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
 
       {/* MODAL: VER DETALLE COMPLETO DE LA VENTA */}
       {selectedVentaForDetail && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full p-6 border border-slate-200 space-y-4 my-auto max-h-[90vh] overflow-y-auto">
             
             <div className="flex justify-between items-start border-b border-slate-100 pb-3">
               <div>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600">
-                  Comprobante de Venta
+                <span className="text-[10px] font-black uppercase tracking-wider text-blue-600">
+                  Comprobante de Venta {formatNumeroVenta(selectedVentaForDetail.numero_venta, selectedVentaForDetail.id)}
                 </span>
                 <h3 className="text-base font-bold text-slate-900 mt-0.5">
                   {formatDateTime(selectedVentaForDetail.created_at)}
@@ -636,6 +901,24 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {/* Aviso interno informativo de garantía / plazo (nunca aparece en facturas/WhatsApp) */}
+            {(() => {
+              const dias = Math.max(
+                0,
+                Math.floor((Date.now() - new Date(selectedVentaForDetail.created_at).getTime()) / (1000 * 60 * 60 * 24))
+              );
+              return dias > 30 ? (
+                <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center gap-2 text-[11px] text-amber-800 font-semibold">
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Aviso interno: han pasado {dias} días (plazo referencial de 30 días vencido; requiere excepción Admin).</span>
+                </div>
+              ) : (
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+                  Plazo referencial interno de garantía/cambios: 30 días ({dias} día{dias === 1 ? '' : 's'} transcurrido{dias === 1 ? '' : 's'}).
+                </div>
+              );
+            })()}
 
             {/* Datos del Cliente */}
             <div className="bg-slate-50 p-3 rounded-2xl border border-slate-200 text-xs space-y-1">
@@ -661,6 +944,14 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                 <span className="text-slate-500 font-medium">Medio de Pago:</span>
                 <span className="font-bold uppercase text-blue-700">{selectedVentaForDetail.metodo_pago}</span>
               </div>
+              {selectedVentaForDetail.metodo_pago === 'mixto' && (
+                <div className="flex justify-between text-[11px] text-slate-600">
+                  <span>Desglose Mixto:</span>
+                  <span className="font-semibold">
+                    Efectivo {formatCurrency(getDesglosePagoVenta(selectedVentaForDetail).efectivo)} · Transf. {formatCurrency(getDesglosePagoVenta(selectedVentaForDetail).transferencia)}
+                  </span>
+                </div>
+              )}
               {selectedVentaForDetail.estado === 'anulada' && (
                 <div className="pt-2 border-t border-rose-200 text-rose-700">
                   <span className="font-bold">Motivo de Anulación: </span>
@@ -762,12 +1053,79 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                 return null;
               })()}
               <div className="flex justify-between items-baseline pt-1">
-                <span className="text-xs font-bold text-slate-600 uppercase">Total Pagado:</span>
-                <span className="text-2xl font-black text-slate-900">
+                <span className="text-xs font-bold text-slate-600 uppercase">Total Original Pagado:</span>
+                <span className="text-xl font-black text-slate-900">
                   {formatCurrency(selectedVentaForDetail.total)}
                 </span>
               </div>
+              {(selectedVentaForDetail.ajustes_venta?.length || 0) > 0 && selectedVentaForDetail.estado !== 'anulada' && (
+                <div className="flex justify-between items-baseline text-blue-700">
+                  <span className="text-xs font-bold uppercase">Neto Actual (con ajustes):</span>
+                  <span className="text-2xl font-black">
+                    {formatCurrency(getNetoVenta(selectedVentaForDetail).total)}
+                  </span>
+                </div>
+              )}
             </div>
+
+            {/* Historial de Cambios y Devoluciones Trazables */}
+            {(selectedVentaForDetail.ajustes_venta?.length || 0) > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-200">
+                <h4 className="text-xs font-bold text-amber-800 uppercase tracking-wider flex items-center gap-1.5">
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Historial de Cambios y Devoluciones</span>
+                </h4>
+                <div className="space-y-2 max-h-48 overflow-y-auto">
+                  {selectedVentaForDetail.ajustes_venta!.map((aj) => (
+                    <div key={aj.id} className="p-3 bg-amber-50/70 border border-amber-200 rounded-2xl text-[11px] space-y-1">
+                      <div className="flex justify-between items-center font-bold text-amber-900">
+                        <span className="uppercase">
+                          {aj.tipo === 'cambio' ? 'Cambio de prenda' : aj.tipo === 'devolucion_parcial' ? 'Devolución parcial' : 'Devolución total'}
+                        </span>
+                        <span className="text-[10px] font-medium text-slate-500">
+                          {formatDateTime(aj.created_at)}
+                        </span>
+                      </div>
+                      {aj.items_devueltos?.length > 0 && (
+                        <div className="text-slate-700">
+                          <strong>Devuelve:</strong>{' '}
+                          {aj.items_devueltos
+                            .map(
+                              (i) =>
+                                `${i.cantidad}x ${i.nombre_producto} (T.${i.talla}${
+                                  i.condicion === 'arreglo'
+                                    ? ', A arreglo'
+                                    : i.condicion === 'perdida_total'
+                                      ? ', Pérdida total'
+                                      : ''
+                                })`
+                            )
+                            .join(', ')}
+                        </div>
+                      )}
+                      {aj.items_entregados?.length > 0 && (
+                        <div className="text-emerald-800">
+                          <strong>Lleva:</strong>{' '}
+                          {aj.items_entregados.map((i) => `${i.cantidad}x ${i.nombre_producto} (T.${i.talla})`).join(', ')}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap justify-between gap-2 pt-1 text-[10px] text-slate-600 border-t border-amber-200/70">
+                        <span>
+                          Diferencia:{' '}
+                          <strong className={aj.diferencia_monto > 0 ? 'text-emerald-700' : aj.diferencia_monto < 0 ? 'text-rose-700' : ''}>
+                            {aj.diferencia_monto === 0
+                              ? '$0 (mano a mano)'
+                              : `${aj.diferencia_monto > 0 ? '+' : '-'}${formatCurrency(Math.abs(aj.diferencia_monto))} (${aj.metodo_pago})`}
+                          </strong>
+                        </span>
+                        <span>Autorizó: <strong>{aj.autorizado_por || 'Admin'}</strong></span>
+                      </div>
+                      <div className="text-slate-600 italic">Motivo: {aj.motivo}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Acciones */}
             <div className="flex gap-2 pt-2 flex-wrap">
@@ -782,10 +1140,24 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                 <span>Reimprimir Ticket</span>
               </button>
 
+              {selectedVentaForDetail.estado !== 'anulada' && selectedVentaForDetail.estado !== 'devolucion_total' && (
+                <button
+                  onClick={() => {
+                    const target = selectedVentaForDetail;
+                    setSelectedVentaForDetail(null);
+                    setVentaParaAjuste(target);
+                  }}
+                  className="py-2.5 px-3 bg-amber-500 hover:bg-amber-600 text-white rounded-xl text-xs font-bold shadow-md shadow-amber-500/20 flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Cambio / Devolución</span>
+                </button>
+              )}
+
               {selectedVentaForDetail.cliente_telefono && (
                 <a
                   href={`https://wa.me/57${selectedVentaForDetail.cliente_telefono.replace(/\D/g, '')}?text=${encodeURIComponent(
-                    `¡Hola ${selectedVentaForDetail.cliente_nombre || ''}! Te enviamos el comprobante de tu compra en *${config?.nombre_negocio || 'Creaciones Pipe'}* por valor de ${formatCurrency(selectedVentaForDetail.total)}.\n` +
+                    `¡Hola ${selectedVentaForDetail.cliente_nombre || ''}! Te enviamos el comprobante de tu compra ${formatNumeroVenta(selectedVentaForDetail.numero_venta, selectedVentaForDetail.id)} en *${config?.nombre_negocio || 'Creaciones Pipe'}* por valor de ${formatCurrency(selectedVentaForDetail.total)}.\n` +
                     `Prendas:\n${(selectedVentaForDetail.detalles || selectedVentaForDetail.detalles_venta || []).map((d) => `• ${d.cantidad}x ${d.nombre_producto} (Talla ${d.talla}) - ${formatCurrency(d.subtotal)}${d.descuento && d.descuento > 0 ? ` (Desc: -${formatCurrency(d.descuento * d.cantidad)})` : ''}`).join('\n')}\n\n¡Gracias por tu compra!`
                   )}`}
                   target="_blank"
@@ -819,16 +1191,46 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
                 <Ban className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-slate-900">Anular Venta #{ventaParaAnular.id.slice(0, 8)}</h3>
+                <h3 className="text-base font-bold text-slate-900">
+                  Anular Venta {formatNumeroVenta(ventaParaAnular.numero_venta, ventaParaAnular.id)}
+                </h3>
                 <p className="text-xs text-rose-600 font-semibold">Valor: {formatCurrency(ventaParaAnular.total)}</p>
               </div>
             </div>
 
             <p className="text-xs text-slate-600 leading-relaxed bg-rose-50/50 p-3 rounded-2xl border border-rose-100">
-              ⚠️ <strong>Atención:</strong> Al confirmar la anulación, las prendas vendidas se sumarán automáticamente de vuelta al inventario físico en Supabase.
+              ⚠️ <strong>Atención:</strong> Indica el estado en que regresan las prendas y el motivo de la anulación.
             </p>
 
+            {getDesglosePagoVenta(ventaParaAnular).efectivo > 0 &&
+              ventaParaAnular.sesion_caja_id !== sesionActiva?.id && (
+                <div className={`p-3 rounded-2xl border text-xs ${
+                  sesionActiva
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-rose-50 border-rose-200 text-rose-800 font-bold'
+                }`}>
+                  {sesionActiva
+                    ? `Esta venta en efectivo pertenece a un turno anterior: al anularla se registrará un egreso de ${formatCurrency(getDesglosePagoVenta(ventaParaAnular).efectivo)} en tu caja actual.`
+                    : `Bloqueado: esta venta tuvo ${formatCurrency(getDesglosePagoVenta(ventaParaAnular).efectivo)} en efectivo de un turno cerrado. Abre un turno en Caja antes de anularla.`}
+                </div>
+              )}
+
             <form onSubmit={handleConfirmarAnulacion} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                  Condición de las prendas devueltas:
+                </label>
+                <select
+                  value={condicionAnulacion}
+                  onChange={(e) => setCondicionAnulacion(e.target.value as any)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800"
+                >
+                  <option value="buen_estado">Buen estado (Reingresa inmediato a stock)</option>
+                  <option value="arreglo">Requiere arreglo (Pasa a Revisión / Arreglo)</option>
+                  <option value="perdida_total">Pérdida total (No reingresa a stock)</option>
+                </select>
+              </div>
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
                   Motivo de la Anulación / Devolución:
@@ -867,6 +1269,20 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ config, onRefreshDat
 
           </div>
         </div>
+      )}
+
+      {/* MODAL: CAMBIO O DEVOLUCIÓN PARCIAL/TOTAL */}
+      {ventaParaAjuste && (
+        <CambioDevolucionModal
+          venta={ventaParaAjuste}
+          sesionActiva={sesionActiva}
+          onClose={() => setVentaParaAjuste(null)}
+          onSuccess={() => {
+            setVentaParaAjuste(null);
+            loadVentas();
+            if (onRefreshData) onRefreshData();
+          }}
+        />
       )}
 
       {/* MODAL PIN DE ADMINISTRADOR PARA AUTORIZAR ANULACIÓN */}

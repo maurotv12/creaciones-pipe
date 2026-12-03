@@ -17,8 +17,8 @@ import {
   Users
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { SesionCaja, MovimientoCaja, Venta, Abono, ConfiguracionNegocio } from '@/lib/types';
-import { formatCurrency, formatDateTime } from '@/lib/formatters';
+import { SesionCaja, MovimientoCaja, Venta, Abono, ConfiguracionNegocio, AjusteVenta } from '@/lib/types';
+import { formatCurrency, formatDateTime, getDesglosePagoVenta } from '@/lib/formatters';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 
@@ -40,6 +40,7 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
   const [ventasSesion, setVentasSesion] = useState<Venta[]>([]);
   const [abonosSesion, setAbonosSesion] = useState<Abono[]>([]);
   const [movimientosSesion, setMovimientosSesion] = useState<MovimientoCaja[]>([]);
+  const [ajustesSesion, setAjustesSesion] = useState<AjusteVenta[]>([]);
   const [loading, setLoading] = useState(false);
 
   // Modales
@@ -68,15 +69,21 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
   const loadDatosSesion = async (sesionId: string) => {
     setLoading(true);
     try {
-      const [ventasRes, abonosRes, movRes] = await Promise.all([
+      const [ventasRes, abonosRes, movRes, ajustesRes] = await Promise.all([
         supabase.from('ventas').select('*').eq('sesion_caja_id', sesionId),
         supabase.from('abonos').select('*').eq('sesion_caja_id', sesionId),
         supabase.from('movimientos_caja').select('*').eq('sesion_id', sesionId).order('created_at', { ascending: false }),
+        supabase.from('ajustes_venta').select('*').eq('sesion_caja_id', sesionId),
       ]);
 
       if (ventasRes.data) setVentasSesion(ventasRes.data as Venta[]);
       if (abonosRes.data) setAbonosSesion(abonosRes.data as Abono[]);
       if (movRes.data) setMovimientosSesion(movRes.data as MovimientoCaja[]);
+      if (ajustesRes.data && !ajustesRes.error) {
+        setAjustesSesion(ajustesRes.data as AjusteVenta[]);
+      } else {
+        setAjustesSesion([]);
+      }
     } catch (err) {
       console.error('Error cargando turno de caja:', err);
     } finally {
@@ -101,14 +108,21 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
     if (data) setHistorialSesiones(data as SesionCaja[]);
   };
 
-  // Cálculos en Vivo de la Caja (excluyendo ventas anuladas)
-  const totalVentasEfectivo = ventasSesion
-    .filter((v) => v.estado !== 'anulada' && (v.metodo_pago === 'efectivo' || v.metodo_pago === 'mixto'))
-    .reduce((acc, v) => acc + v.total, 0);
+  // Cálculos en Vivo de la Caja (excluyendo ventas anuladas, respetando desglose mixto)
+  const ventasValidasSesion = ventasSesion.filter((v) => v.estado !== 'anulada');
 
-  const totalVentasTransferencia = ventasSesion
-    .filter((v) => v.estado !== 'anulada' && v.metodo_pago === 'transferencia')
-    .reduce((acc, v) => acc + v.total, 0);
+  const totalVentasEfectivo = ventasValidasSesion.reduce(
+    (acc, v) => acc + getDesglosePagoVenta(v).efectivo,
+    0
+  );
+
+  const ajustesTransferenciaSesion = ajustesSesion
+    .filter((a) => a.metodo_pago === 'transferencia')
+    .reduce((acc, a) => acc + (Number(a.diferencia_monto) || 0), 0);
+
+  const totalVentasTransferencia =
+    ventasValidasSesion.reduce((acc, v) => acc + getDesglosePagoVenta(v).transferencia, 0) +
+    ajustesTransferenciaSesion;
 
   const totalAbonosEfectivo = abonosSesion
     .filter((a) => a.metodo_pago === 'efectivo')
@@ -118,12 +132,16 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
     .filter((a) => a.metodo_pago === 'transferencia')
     .reduce((acc, a) => acc + a.monto, 0);
 
-  const totalEgresos = movimientosSesion
-    .filter((m) => m.tipo === 'egreso')
+  const totalIngresosExtra = movimientosSesion
+    .filter((m) => m.tipo === 'ingreso')
     .reduce((acc, m) => acc + m.monto, 0);
 
+  const egresosLista = movimientosSesion.filter((m) => m.tipo === 'egreso');
+  const totalEgresos = egresosLista.reduce((acc, m) => acc + m.monto, 0);
+
   const baseInicial = sesionActiva ? sesionActiva.monto_apertura : 0;
-  const efectivoEsperadoEnCaja = baseInicial + totalVentasEfectivo + totalAbonosEfectivo - totalEgresos;
+  const efectivoEsperadoEnCaja =
+    baseInicial + totalVentasEfectivo + totalAbonosEfectivo + totalIngresosExtra - totalEgresos;
 
   // Abrir Turno de Caja propio del usuario logueado
   const handleAbrirCaja = async (e: React.FormEvent) => {
@@ -215,7 +233,7 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
         tipo: 'cierre_caja',
         fecha: new Date().toISOString(),
         montoApertura: sesionActiva.monto_apertura,
-        totalVentasEfectivo,
+        totalVentasEfectivo: totalVentasEfectivo + totalIngresosExtra,
         totalAbonosEfectivo,
         totalEgresos,
         efectivoEsperado: efectivoEsperadoEnCaja,
@@ -290,10 +308,11 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
             <div className="bg-emerald-50/70 p-4 rounded-2xl border border-emerald-200">
               <span className="text-[11px] font-bold text-emerald-700 uppercase tracking-wider">(+) Entradas Efectivo</span>
               <div className="text-2xl font-black text-emerald-800 mt-1">
-                {formatCurrency(totalVentasEfectivo + totalAbonosEfectivo)}
+                {formatCurrency(totalVentasEfectivo + totalAbonosEfectivo + totalIngresosExtra)}
               </div>
               <p className="text-[10px] text-emerald-600 mt-0.5">
                 Ventas: {formatCurrency(totalVentasEfectivo)} | Abonos: {formatCurrency(totalAbonosEfectivo)}
+                {totalIngresosExtra > 0 ? ` | Extra cambios: ${formatCurrency(totalIngresosExtra)}` : ''}
               </p>
             </div>
 
@@ -303,7 +322,7 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
                 {formatCurrency(totalEgresos)}
               </div>
               <p className="text-[10px] text-rose-600 mt-0.5">
-                {movimientosSesion.length} gastos registrados
+                {egresosLista.length} {egresosLista.length === 1 ? 'salida registrada' : 'salidas registradas'}
               </p>
             </div>
 
@@ -332,10 +351,10 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
             </div>
           </div>
 
-          {/* Listado de Gastos Menores de este turno */}
+          {/* Listado de Movimientos (Gastos, Devoluciones e Ingresos Extra) de este turno */}
           {movimientosSesion.length > 0 && (
             <div>
-              <h3 className="text-sm font-bold text-slate-800 mb-2">Gastos Registrados en este Turno:</h3>
+              <h3 className="text-sm font-bold text-slate-800 mb-2">Movimientos de Efectivo en este Turno:</h3>
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden bg-white">
                 {movimientosSesion.map((mov) => (
                   <div key={mov.id} className="p-3 flex items-center justify-between text-xs">
@@ -343,8 +362,8 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
                       <p className="font-bold text-slate-800">{mov.concepto}</p>
                       <p className="text-[10px] text-slate-400">{formatDateTime(mov.created_at)}</p>
                     </div>
-                    <span className="font-bold text-rose-600">
-                      -{formatCurrency(mov.monto)}
+                    <span className={`font-bold ${mov.tipo === 'ingreso' ? 'text-emerald-600' : 'text-rose-600'}`}>
+                      {mov.tipo === 'ingreso' ? '+' : '-'}{formatCurrency(mov.monto)}
                     </span>
                   </div>
                 ))}
