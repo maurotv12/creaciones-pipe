@@ -691,7 +691,8 @@ export const POSModule: React.FC<POSModuleProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5">
                       {COLEGIO_COLOR_PALETTE.map((opt) => {
                         const targetColegio = colegios.find((c) => c.id === colorTargetColegioId);
-                        const isSelected = (targetColegio?.color_tema || 'default') === opt.key;
+                        const activeColorStyle = getColegioColorStyle(targetColegio?.color_tema);
+                        const isSelected = activeColorStyle.key === opt.key;
                         return (
                           <button
                             key={opt.key}
@@ -709,11 +710,9 @@ export const POSModule: React.FC<POSModuleProps> = ({
                         );
                       })}
                       <span className="text-[11px] font-semibold text-slate-500 ml-1">
-                        {COLEGIO_COLOR_PALETTE.find(
-                          (o) =>
-                            o.key ===
-                            (colegios.find((c) => c.id === colorTargetColegioId)?.color_tema || 'default')
-                        )?.label || 'Blanco (Neutro)'}
+                        {getColegioColorStyle(
+                          colegios.find((c) => c.id === colorTargetColegioId)?.color_tema
+                        ).label}
                       </span>
                     </div>
                   </div>

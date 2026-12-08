@@ -201,11 +201,11 @@ export const COLEGIO_COLOR_PALETTE: ColegioColorOption[] = [
     swatchClass: 'bg-orange-200 border-orange-400',
   },
   {
-    key: 'teal',
-    label: 'Turquesa',
-    cardClass: 'bg-teal-50/85 border-teal-200 hover:border-teal-400',
-    badgeClass: 'text-teal-900 bg-teal-100 border border-teal-200',
-    swatchClass: 'bg-teal-200 border-teal-400',
+    key: 'slate',
+    label: 'Gris Suave',
+    cardClass: 'bg-slate-100/90 border-slate-300 hover:border-slate-500',
+    badgeClass: 'text-slate-700 bg-slate-200 border border-slate-300',
+    swatchClass: 'bg-slate-300 border-slate-500',
   },
   {
     key: 'fuchsia',
@@ -217,7 +217,8 @@ export const COLEGIO_COLOR_PALETTE: ColegioColorOption[] = [
 ];
 
 export function getColegioColorStyle(colorKey?: string | null): ColegioColorOption {
+  const normalizedKey = colorKey === 'teal' ? 'slate' : colorKey;
   return (
-    COLEGIO_COLOR_PALETTE.find((c) => c.key === colorKey) || COLEGIO_COLOR_PALETTE[0]
+    COLEGIO_COLOR_PALETTE.find((c) => c.key === normalizedKey) || COLEGIO_COLOR_PALETTE[0]
   );
 }
