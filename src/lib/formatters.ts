@@ -134,3 +134,90 @@ export function getDesglosePagoVenta(v: {
   // Fallback para ventas mixtas históricas previas al desglose
   return { efectivo: v.total, transferencia: 0 };
 }
+
+export interface ColegioColorOption {
+  key: string;
+  label: string;
+  cardClass: string;
+  badgeClass: string;
+  swatchClass: string;
+}
+
+export const COLEGIO_COLOR_PALETTE: ColegioColorOption[] = [
+  {
+    key: 'default',
+    label: 'Blanco (Neutro)',
+    cardClass: 'bg-white border-slate-200 hover:border-blue-300',
+    badgeClass: 'text-blue-600 bg-blue-50 border border-blue-100',
+    swatchClass: 'bg-white border-slate-300',
+  },
+  {
+    key: 'blue',
+    label: 'Azul Suave',
+    cardClass: 'bg-blue-50/50 border-blue-200/80 hover:border-blue-400',
+    badgeClass: 'text-blue-700 bg-blue-100/80 border border-blue-200',
+    swatchClass: 'bg-blue-200 border-blue-400',
+  },
+  {
+    key: 'emerald',
+    label: 'Verde Menta',
+    cardClass: 'bg-emerald-50/50 border-emerald-200/80 hover:border-emerald-400',
+    badgeClass: 'text-emerald-800 bg-emerald-100/80 border border-emerald-200',
+    swatchClass: 'bg-emerald-200 border-emerald-400',
+  },
+  {
+    key: 'amber',
+    label: 'Ámbar Suave',
+    cardClass: 'bg-amber-50/50 border-amber-200/80 hover:border-amber-400',
+    badgeClass: 'text-amber-800 bg-amber-100/80 border border-amber-200',
+    swatchClass: 'bg-amber-200 border-amber-400',
+  },
+  {
+    key: 'rose',
+    label: 'Rosa Pastel',
+    cardClass: 'bg-rose-50/50 border-rose-200/80 hover:border-rose-400',
+    badgeClass: 'text-rose-800 bg-rose-100/80 border border-rose-200',
+    swatchClass: 'bg-rose-200 border-rose-400',
+  },
+  {
+    key: 'violet',
+    label: 'Lavanda',
+    cardClass: 'bg-violet-50/50 border-violet-200/80 hover:border-violet-400',
+    badgeClass: 'text-violet-800 bg-violet-100/80 border border-violet-200',
+    swatchClass: 'bg-violet-200 border-violet-400',
+  },
+  {
+    key: 'cyan',
+    label: 'Celeste',
+    cardClass: 'bg-cyan-50/50 border-cyan-200/80 hover:border-cyan-400',
+    badgeClass: 'text-cyan-800 bg-cyan-100/80 border border-cyan-200',
+    swatchClass: 'bg-cyan-200 border-cyan-400',
+  },
+  {
+    key: 'orange',
+    label: 'Durazno',
+    cardClass: 'bg-orange-50/50 border-orange-200/80 hover:border-orange-400',
+    badgeClass: 'text-orange-800 bg-orange-100/80 border border-orange-200',
+    swatchClass: 'bg-orange-200 border-orange-400',
+  },
+  {
+    key: 'teal',
+    label: 'Turquesa',
+    cardClass: 'bg-teal-50/50 border-teal-200/80 hover:border-teal-400',
+    badgeClass: 'text-teal-800 bg-teal-100/80 border border-teal-200',
+    swatchClass: 'bg-teal-200 border-teal-400',
+  },
+  {
+    key: 'fuchsia',
+    label: 'Orquídea',
+    cardClass: 'bg-fuchsia-50/50 border-fuchsia-200/80 hover:border-fuchsia-400',
+    badgeClass: 'text-fuchsia-800 bg-fuchsia-100/80 border border-fuchsia-200',
+    swatchClass: 'bg-fuchsia-200 border-fuchsia-400',
+  },
+];
+
+export function getColegioColorStyle(colorKey?: string | null): ColegioColorOption {
+  return (
+    COLEGIO_COLOR_PALETTE.find((c) => c.key === colorKey) || COLEGIO_COLOR_PALETTE[0]
+  );
+}

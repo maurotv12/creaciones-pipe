@@ -2,6 +2,7 @@ export interface Colegio {
   id: string;
   nombre: string;
   contacto?: string | null;
+  color_tema?: string | null;
   activo: boolean;
   created_at?: string;
 }
@@ -30,6 +31,7 @@ export interface Producto {
   nombre: string;
   descripcion?: string | null;
   tipo_origen?: 'confeccion_propia' | 'reventa' | null;
+  orden_pos?: number | null;
   activo: boolean;
   created_at?: string;
   colegios?: Colegio;

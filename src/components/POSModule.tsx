@@ -15,11 +15,22 @@ import {
   AlertCircle,
   Tag,
   Lock,
-  UserCheck
+  UserCheck,
+  Move,
+  Palette,
+  ChevronLeft,
+  ChevronRight,
+  GripVertical
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Colegio, Producto, Variante, SesionCaja, ConfiguracionNegocio } from '@/lib/types';
-import { formatCurrency, sortVariantes, formatNumeroVenta } from '@/lib/formatters';
+import {
+  formatCurrency,
+  sortVariantes,
+  formatNumeroVenta,
+  COLEGIO_COLOR_PALETTE,
+  getColegioColorStyle,
+} from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
@@ -59,6 +70,13 @@ export const POSModule: React.FC<POSModuleProps> = ({
   const [cart, setCart] = useState<CartItem[]>([]);
   const [loading, setLoading] = useState(true);
 
+  // Modo organizar cards y color sutil por colegio
+  const [editLayoutMode, setEditLayoutMode] = useState(false);
+  const [draggedProdId, setDraggedProdId] = useState<string | null>(null);
+  const [dragOverProdId, setDragOverProdId] = useState<string | null>(null);
+  const [colorTargetColegioId, setColorTargetColegioId] = useState<string>('');
+  const [savingLayout, setSavingLayout] = useState(false);
+
   // Estados de cobro
   const [showCobroModal, setShowCobroModal] = useState(false);
   const [metodoPago, setMetodoPago] = useState<'efectivo' | 'transferencia' | 'mixto'>('efectivo');
@@ -94,14 +112,44 @@ export const POSModule: React.FC<POSModuleProps> = ({
   // Caja donde entrará el dinero: si el Admin selecciona un vendedor con caja abierta, entra a esa caja; si no, a la del Admin.
   const cajaDestino = isAdmin ? cajaDelVendedor || sesionActiva : sesionActiva;
 
+  const POS_ORDER_STORAGE_KEY = 'creacionespipe_pos_order';
+  const COLEGIO_COLORS_STORAGE_KEY = 'creacionespipe_colegio_colors';
+
+  const readLocalJson = <T,>(key: string, fallback: T): T => {
+    try {
+      if (typeof window === 'undefined') return fallback;
+      const raw = window.localStorage.getItem(key);
+      return raw ? (JSON.parse(raw) as T) : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+
   const loadData = async () => {
     setLoading(true);
     try {
+      const localColors = readLocalJson<Record<string, string>>(COLEGIO_COLORS_STORAGE_KEY, {});
+      const localOrder = readLocalJson<string[]>(POS_ORDER_STORAGE_KEY, []);
+      const localOrderIndex = new Map<string, number>(
+        localOrder.map((id, idx) => [id, idx])
+      );
+
       const { data: colData } = await supabase
         .from('colegios')
         .select('*')
         .order('nombre');
-      if (colData) setColegios(colData);
+      if (colData) {
+        const mergedCols = (colData as Colegio[]).map((c) => ({
+          ...c,
+          color_tema: c.color_tema && c.color_tema !== 'default'
+            ? c.color_tema
+            : localColors[c.id] || c.color_tema || 'default',
+        }));
+        setColegios(mergedCols);
+        if (mergedCols.length > 0 && !colorTargetColegioId) {
+          setColorTargetColegioId(mergedCols[0].id);
+        }
+      }
 
       const { data: prodData } = await supabase
         .from('productos')
@@ -115,16 +163,143 @@ export const POSModule: React.FC<POSModuleProps> = ({
         .order('nombre');
 
       if (prodData) {
-        const sortedProds = (prodData as Producto[]).map((p) => ({
-          ...p,
-          variantes: sortVariantes(p.variantes),
-        }));
-        setProductos(sortedProds);
+        const hasDbOrder = (prodData as Producto[]).some(
+          (p) => typeof p.orden_pos === 'number' && p.orden_pos > 0
+        );
+
+        const enriched = (prodData as Producto[]).map((p) => {
+          const colColor = p.colegios
+            ? p.colegios.color_tema && p.colegios.color_tema !== 'default'
+              ? p.colegios.color_tema
+              : localColors[p.colegios.id] || p.colegios.color_tema || 'default'
+            : undefined;
+          return {
+            ...p,
+            colegios: p.colegios ? { ...p.colegios, color_tema: colColor } : p.colegios,
+            variantes: sortVariantes(p.variantes),
+          };
+        });
+
+        enriched.sort((a, b) => {
+          if (hasDbOrder) {
+            const posA = a.orden_pos && a.orden_pos > 0 ? a.orden_pos : Number.MAX_SAFE_INTEGER;
+            const posB = b.orden_pos && b.orden_pos > 0 ? b.orden_pos : Number.MAX_SAFE_INTEGER;
+            if (posA !== posB) return posA - posB;
+          }
+          const locA = localOrderIndex.has(a.id) ? localOrderIndex.get(a.id)! : Number.MAX_SAFE_INTEGER;
+          const locB = localOrderIndex.has(b.id) ? localOrderIndex.get(b.id)! : Number.MAX_SAFE_INTEGER;
+          if (locA !== locB) return locA - locB;
+          return a.nombre.localeCompare(b.nombre, 'es');
+        });
+
+        setProductos(enriched);
       }
     } catch (err) {
       console.error('Error cargando catálogo:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const persistProductosOrder = async (nextList: Producto[]) => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(
+          POS_ORDER_STORAGE_KEY,
+          JSON.stringify(nextList.map((p) => p.id))
+        );
+      }
+    } catch {
+      // Ignorar fallo de localStorage
+    }
+
+    const updates = nextList
+      .map((p, idx) => ({ id: p.id, prevPos: p.orden_pos || 0, nextPos: idx + 1 }))
+      .filter((u) => u.prevPos !== u.nextPos);
+
+    if (updates.length === 0) return;
+
+    setSavingLayout(true);
+    try {
+      await Promise.all(
+        updates.map((u) =>
+          supabase.from('productos').update({ orden_pos: u.nextPos }).eq('id', u.id)
+        )
+      );
+    } catch {
+      // Fallback silencioso a localStorage si falta columna orden_pos en Supabase
+    } finally {
+      setSavingLayout(false);
+    }
+  };
+
+  const handleMoveProducto = (prodId: string, direction: -1 | 1) => {
+    const visibleIdx = filteredProductos.findIndex((p) => p.id === prodId);
+    const targetVisibleIdx = visibleIdx + direction;
+    if (visibleIdx < 0 || targetVisibleIdx < 0 || targetVisibleIdx >= filteredProductos.length) {
+      return;
+    }
+
+    const targetId = filteredProductos[targetVisibleIdx].id;
+    const idxA = productos.findIndex((p) => p.id === prodId);
+    const idxB = productos.findIndex((p) => p.id === targetId);
+    if (idxA < 0 || idxB < 0) return;
+
+    const next = [...productos];
+    const temp = next[idxA];
+    next[idxA] = next[idxB];
+    next[idxB] = temp;
+
+    const renumbered = next.map((p, idx) => ({ ...p, orden_pos: idx + 1 }));
+    setProductos(renumbered);
+    persistProductosOrder(next);
+  };
+
+  const handleDropProducto = (sourceId: string, targetId: string) => {
+    if (!sourceId || !targetId || sourceId === targetId) return;
+    const sourceIdx = productos.findIndex((p) => p.id === sourceId);
+    const targetIdx = productos.findIndex((p) => p.id === targetId);
+    if (sourceIdx < 0 || targetIdx < 0) return;
+
+    const next = [...productos];
+    const [moved] = next.splice(sourceIdx, 1);
+    next.splice(targetIdx, 0, moved);
+
+    const renumbered = next.map((p, idx) => ({ ...p, orden_pos: idx + 1 }));
+    setProductos(renumbered);
+    persistProductosOrder(next);
+  };
+
+  const handleSetColegioColor = async (colegioId: string, colorKey: string) => {
+    if (!colegioId) return;
+    try {
+      if (typeof window !== 'undefined') {
+        const prev = readLocalJson<Record<string, string>>(COLEGIO_COLORS_STORAGE_KEY, {});
+        prev[colegioId] = colorKey;
+        window.localStorage.setItem(COLEGIO_COLORS_STORAGE_KEY, JSON.stringify(prev));
+      }
+    } catch {
+      // Ignorar fallo de localStorage
+    }
+
+    setColegios((prev) =>
+      prev.map((c) => (c.id === colegioId ? { ...c, color_tema: colorKey } : c))
+    );
+    setProductos((prev) =>
+      prev.map((p) =>
+        p.colegio_id === colegioId && p.colegios
+          ? { ...p, colegios: { ...p.colegios, color_tema: colorKey } }
+          : p
+      )
+    );
+
+    setSavingLayout(true);
+    try {
+      await supabase.from('colegios').update({ color_tema: colorKey }).eq('id', colegioId);
+    } catch {
+      // Fallback silencioso a localStorage si falta columna color_tema en Supabase
+    } finally {
+      setSavingLayout(false);
     }
   };
 
@@ -429,16 +604,21 @@ export const POSModule: React.FC<POSModuleProps> = ({
         {/* COLUMNA IZQUIERDA: Búsqueda y Catálogo (8 cols) */}
         <div className="lg:col-span-7 xl:col-span-8 space-y-4">
           
-          {/* Barra de Filtros: Colegios y Búsqueda */}
+          {/* Barra de Filtros: Colegios, Búsqueda y Botón Editar Posición / Colores */}
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-            <div className="flex flex-col sm:flex-row gap-3">
+            <div className="flex flex-col md:flex-row gap-3">
               
               {/* Selector de Colegio */}
-              <div className="sm:w-1/2 relative">
+              <div className="md:w-1/3 relative">
                 <School className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <select
                   value={selectedColegio}
-                  onChange={(e) => setSelectedColegio(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedColegio(e.target.value);
+                    if (e.target.value !== 'todos') {
+                      setColorTargetColegioId(e.target.value);
+                    }
+                  }}
                   className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
                 >
                   <option value="todos">Todos los Colegios ({colegios.length})</option>
@@ -451,7 +631,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
               </div>
 
               {/* Buscador de Prenda o Talla */}
-              <div className="sm:w-1/2 relative">
+              <div className="md:flex-1 relative">
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
@@ -462,7 +642,84 @@ export const POSModule: React.FC<POSModuleProps> = ({
                 />
               </div>
 
+              {/* Botón Activar Edición de Posición y Colores */}
+              <button
+                type="button"
+                onClick={() => setEditLayoutMode((prev) => !prev)}
+                className={`flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border transition-all whitespace-nowrap ${
+                  editLayoutMode
+                    ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-500/20'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                }`}
+                title="Activa este modo para reordenar las tarjetas y asignar colores sutiles por colegio"
+              >
+                {editLayoutMode ? <Check className="w-4 h-4" /> : <Move className="w-4 h-4 text-blue-600" />}
+                <span>{editLayoutMode ? 'Listo (Guardar Vista)' : 'Editar Posición / Color'}</span>
+              </button>
+
             </div>
+
+            {/* Panel de Organización y Color Sutil por Colegio (solo activo en modo edición) */}
+            {editLayoutMode && (
+              <div className="pt-3 border-t border-slate-100 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-blue-900 bg-blue-50/80 border border-blue-200 rounded-xl px-3 py-2">
+                  <span>
+                    <strong>Modo Edición activo:</strong> Arrastra cualquier tarjeta a otra posición o usa las flechas <strong>← →</strong>. Haz clic en un colegio abajo para darle un color sutil a todas sus prendas.
+                  </span>
+                  {savingLayout && (
+                    <span className="text-[11px] font-bold text-blue-600">Guardando...</span>
+                  )}
+                </div>
+
+                {colegios.length > 0 && (
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                    <div className="flex items-center gap-2 sm:w-64 shrink-0">
+                      <Palette className="w-4 h-4 text-indigo-600 shrink-0" />
+                      <select
+                        value={colorTargetColegioId}
+                        onChange={(e) => setColorTargetColegioId(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      >
+                        {colegios.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            Color de: {c.nombre}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {COLEGIO_COLOR_PALETTE.map((opt) => {
+                        const targetColegio = colegios.find((c) => c.id === colorTargetColegioId);
+                        const isSelected = (targetColegio?.color_tema || 'default') === opt.key;
+                        return (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            onClick={() => handleSetColegioColor(colorTargetColegioId, opt.key)}
+                            title={opt.label}
+                            className={`w-7 h-7 rounded-full border-2 transition-all flex items-center justify-center ${opt.swatchClass} ${
+                              isSelected
+                                ? 'ring-2 ring-offset-1 ring-blue-600 scale-110'
+                                : 'hover:scale-105 opacity-85 hover:opacity-100'
+                            }`}
+                          >
+                            {isSelected && <Check className="w-3.5 h-3.5 text-slate-800" />}
+                          </button>
+                        );
+                      })}
+                      <span className="text-[11px] font-semibold text-slate-500 ml-1">
+                        {COLEGIO_COLOR_PALETTE.find(
+                          (o) =>
+                            o.key ===
+                            (colegios.find((c) => c.id === colorTargetColegioId)?.color_tema || 'default')
+                        )?.label || 'Blanco (Neutro)'}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Listado de Prendas */}
@@ -478,68 +735,162 @@ export const POSModule: React.FC<POSModuleProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
-              {filteredProductos.map((prod) => (
-                <div
-                  key={prod.id}
-                  className="bg-white rounded-2xl p-4 border border-slate-200 shadow-sm hover:border-blue-300 transition-all flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2 mb-1">
-                      <span className="inline-block text-[11px] font-bold uppercase tracking-wider text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md">
-                        {prod.colegios?.nombre || 'General'}
-                      </span>
-                      {prod.categorias && (
-                        <span className="text-[11px] text-slate-500 font-medium">
-                          {prod.categorias.nombre}
-                        </span>
-                      )}
-                    </div>
-                    <h3 className="font-bold text-slate-800 text-sm leading-snug">
-                      {prod.nombre}
-                    </h3>
-                    {prod.descripcion && (
-                      <p className="text-xs text-slate-400 mt-0.5 line-clamp-1">{prod.descripcion}</p>
-                    )}
-                  </div>
+              {filteredProductos.map((prod, idx) => {
+                const colorStyle = getColegioColorStyle(prod.colegios?.color_tema);
+                const isDragging = draggedProdId === prod.id;
+                const isDragOver = dragOverProdId === prod.id && draggedProdId !== prod.id;
 
-                  {/* Selector de Tallas con su Stock y Precio */}
-                  <div className="mt-4 pt-3 border-t border-slate-100">
-                    <p className="text-[11px] font-bold text-slate-500 mb-2">Tallas disponibles:</p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {prod.variantes && prod.variantes.length > 0 ? (
-                        prod.variantes.map((v) => {
-                          const sinStock = v.stock <= 0;
-                          return (
+                return (
+                  <div
+                    key={prod.id}
+                    draggable={editLayoutMode}
+                    onDragStart={(e) => {
+                      if (!editLayoutMode) return;
+                      setDraggedProdId(prod.id);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', prod.id);
+                    }}
+                    onDragOver={(e) => {
+                      if (!editLayoutMode) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverProdId !== prod.id) {
+                        setDragOverProdId(prod.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverProdId === prod.id) {
+                        setDragOverProdId(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (!editLayoutMode) return;
+                      e.preventDefault();
+                      const sourceId = draggedProdId || e.dataTransfer.getData('text/plain');
+                      setDragOverProdId(null);
+                      setDraggedProdId(null);
+                      handleDropProducto(sourceId, prod.id);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedProdId(null);
+                      setDragOverProdId(null);
+                    }}
+                    className={`rounded-2xl p-4 border shadow-sm transition-all flex flex-col justify-between ${colorStyle.cardClass} ${
+                      editLayoutMode
+                        ? 'cursor-grab active:cursor-grabbing ring-1 ring-slate-300/60'
+                        : ''
+                    } ${isDragging ? 'opacity-45 scale-[0.98]' : ''} ${
+                      isDragOver ? 'ring-2 ring-blue-500 border-blue-500 scale-[1.02]' : ''
+                    }`}
+                  >
+                    <div>
+                      {/* Controles de posición rápida en modo edición */}
+                      {editLayoutMode && (
+                        <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-200/70">
+                          <div className="flex items-center gap-1 text-[11px] font-bold text-slate-500">
+                            <GripVertical className="w-3.5 h-3.5 text-slate-400" />
+                            <span>Pos. #{idx + 1}</span>
+                          </div>
+                          <div className="flex items-center gap-1">
                             <button
-                              key={v.id}
-                              disabled={sinStock}
-                              onClick={() => addToCart(prod, v)}
-                              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
-                                sinStock
-                                  ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed line-through'
-                                  : 'bg-slate-50 hover:bg-blue-600 hover:text-white text-slate-700 border border-slate-200 hover:border-blue-600 active:scale-95 shadow-sm'
+                              type="button"
+                              onClick={() => setColorTargetColegioId(prod.colegio_id)}
+                              title={`Seleccionar ${prod.colegios?.nombre || 'colegio'} para cambiar color`}
+                              className={`p-1 rounded-lg border text-[10px] font-bold flex items-center gap-1 transition-colors ${
+                                colorTargetColegioId === prod.colegio_id
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
                               }`}
-                              title={sinStock ? 'Agotado' : `${v.talla}: ${v.stock} disponibles`}
                             >
-                              <span>{v.talla}</span>
-                              <span className="text-[10px] opacity-80">
-                                {formatCurrency(v.precio)}
-                              </span>
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full ${
-                                  v.stock > 2 ? 'bg-emerald-500' : v.stock > 0 ? 'bg-amber-500' : 'bg-rose-500'
-                                }`}
-                              />
+                              <Palette className="w-3 h-3" />
                             </button>
-                          );
-                        })
-                      ) : (
-                        <span className="text-xs text-slate-400 italic">Sin tallas registradas</span>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => handleMoveProducto(prod.id, -1)}
+                              title="Mover antes"
+                              className="p-1 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                            >
+                              <ChevronLeft className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === filteredProductos.length - 1}
+                              onClick={() => handleMoveProducto(prod.id, 1)}
+                              title="Mover después"
+                              className="p-1 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 disabled:opacity-35"
+                            >
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-start justify-between gap-2 mb-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (editLayoutMode) setColorTargetColegioId(prod.colegio_id);
+                          }}
+                          className={`inline-block text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-md text-left ${colorStyle.badgeClass} ${
+                            editLayoutMode ? 'cursor-pointer hover:opacity-80' : 'cursor-default'
+                          }`}
+                        >
+                          {prod.colegios?.nombre || 'General'}
+                        </button>
+                        {prod.categorias && (
+                          <span className="text-[11px] text-slate-500 font-medium">
+                            {prod.categorias.nombre}
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="font-bold text-slate-800 text-sm leading-snug">
+                        {prod.nombre}
+                      </h3>
+                      {prod.descripcion && (
+                        <p className="text-xs text-slate-400 mt-0.5 line-clamp-1">{prod.descripcion}</p>
                       )}
                     </div>
+
+                    {/* Selector de Tallas con su Stock y Precio */}
+                    <div className={`mt-4 pt-3 border-t border-slate-200/70 ${editLayoutMode ? 'opacity-60 pointer-events-none' : ''}`}>
+                      <p className="text-[11px] font-bold text-slate-500 mb-2">Tallas disponibles:</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {prod.variantes && prod.variantes.length > 0 ? (
+                          prod.variantes.map((v) => {
+                            const sinStock = v.stock <= 0;
+                            return (
+                              <button
+                                key={v.id}
+                                disabled={sinStock || editLayoutMode}
+                                onClick={() => addToCart(prod, v)}
+                                className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all ${
+                                  sinStock
+                                    ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed line-through'
+                                    : 'bg-white/90 hover:bg-blue-600 hover:text-white text-slate-700 border border-slate-200 hover:border-blue-600 active:scale-95 shadow-sm'
+                                }`}
+                                title={sinStock ? 'Agotado' : `${v.talla}: ${v.stock} disponibles`}
+                              >
+                                <span>{v.talla}</span>
+                                <span className="text-[10px] opacity-80">
+                                  {formatCurrency(v.precio)}
+                                </span>
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    v.stock > 2 ? 'bg-emerald-500' : v.stock > 0 ? 'bg-amber-500' : 'bg-rose-500'
+                                  }`}
+                                />
+                              </button>
+                            );
+                          })
+                        ) : (
+                          <span className="text-xs text-slate-400 italic">Sin tallas registradas</span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 

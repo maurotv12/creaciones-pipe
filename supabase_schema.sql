@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS colegios (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     nombre TEXT NOT NULL,
     contacto TEXT,
+    color_tema TEXT DEFAULT 'default',
     activo BOOLEAN DEFAULT true,
     created_at TIMESTAMPTZ DEFAULT now()
 );
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS productos (
     nombre TEXT NOT NULL,
     descripcion TEXT,
     tipo_origen TEXT DEFAULT 'confeccion_propia', -- 'confeccion_propia', 'reventa'
+    orden_pos INT DEFAULT 0,
     activo BOOLEAN DEFAULT true,
     created_at TIMESTAMPTZ DEFAULT now()
 );
@@ -336,4 +338,8 @@ ALTER TABLE ajustes_venta ENABLE ROW LEVEL SECURITY;
 ALTER TABLE prendas_revision ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Acceso total ajustes_venta" ON ajustes_venta FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Acceso total prendas_revision" ON prendas_revision FOR ALL USING (true) WITH CHECK (true);
+
+-- 17. Posición personalizada en Caja POS y color sutil por colegio
+ALTER TABLE colegios ADD COLUMN IF NOT EXISTS color_tema TEXT DEFAULT 'default';
+ALTER TABLE productos ADD COLUMN IF NOT EXISTS orden_pos INT DEFAULT 0;
 
