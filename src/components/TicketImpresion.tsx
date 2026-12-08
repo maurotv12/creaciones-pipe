@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Printer, MessageCircle, X, CheckCircle2 } from 'lucide-react';
 import { ConfiguracionNegocio } from '@/lib/types';
 import { formatCurrency, formatDateTime, formatDate, generateWhatsAppLink, formatNumeroVenta } from '@/lib/formatters';
@@ -69,6 +69,16 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
     window.print();
   };
 
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   // Generar texto para WhatsApp
   const generateWhatsAppMessage = (): string => {
     let msg = `*${nombreNegocio}*\n`;
@@ -135,11 +145,17 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
     : generateWhatsAppLink(telefonoWhatsApp, generateWhatsAppMessage());
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
-      <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-200">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-3 sm:p-4 print:static print:block print:bg-transparent print:p-0"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="bg-white rounded-2xl shadow-2xl max-w-md w-full max-h-[92vh] flex flex-col overflow-hidden border border-slate-200 print:max-h-none print:overflow-visible print:shadow-none print:border-0"
+      >
         
         {/* Cabecera del Modal */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50 print:hidden">
+        <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-slate-100 bg-slate-50 print:hidden">
           <div className="flex items-center gap-2 text-emerald-600">
             <CheckCircle2 className="w-5 h-5" />
             <span className="font-bold text-slate-800 text-sm">
@@ -147,15 +163,18 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
             </span>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-200 transition-colors"
+            aria-label="Cancelar y cerrar vista de ticket"
+            className="text-slate-500 hover:text-rose-600 p-1.5 rounded-lg hover:bg-slate-200 transition-colors flex items-center gap-1 text-xs font-bold"
           >
-            <X className="w-5 h-5" />
+            <span className="hidden sm:inline">Cancelar</span>
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Previsualización del Ticket (formato papel térmico) */}
-        <div className="p-6 bg-slate-100 flex justify-center">
+        <div className="flex-1 overflow-y-auto p-5 bg-slate-100 flex justify-center items-start print:overflow-visible print:bg-transparent print:p-0">
           <div
             id="ticket-impresion"
             className={`bg-white p-5 rounded-lg shadow-sm border border-slate-300 font-mono text-slate-900 text-xs leading-relaxed ${
@@ -370,33 +389,36 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
           </div>
         </div>
 
-        {/* Acciones del Modal */}
-        <div className="p-4 bg-white border-t border-slate-200 flex flex-col sm:flex-row gap-3 print:hidden">
-          <button
-            onClick={handlePrint}
-            className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-md shadow-blue-500/20 transition-colors"
-          >
-            <Printer className="w-4 h-4" />
-            Imprimir en DigitalPOS
-          </button>
+        {/* Acciones del Modal (siempre visibles abajo) */}
+        <div className="shrink-0 p-4 bg-white border-t border-slate-200 space-y-2.5 print:hidden">
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-md shadow-blue-500/20 transition-colors"
+            >
+              <Printer className="w-4 h-4" />
+              Imprimir en DigitalPOS
+            </button>
 
-          <a
-            href={whatsAppUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md shadow-emerald-500/20 transition-colors"
-          >
-            <MessageCircle className="w-4 h-4" />
-            Enviar por WhatsApp
-          </a>
-        </div>
+            <a
+              href={whatsAppUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-md shadow-emerald-500/20 transition-colors"
+            >
+              <MessageCircle className="w-4 h-4" />
+              Enviar por WhatsApp
+            </a>
+          </div>
 
-        <div className="px-4 pb-4 pt-1 bg-white print:hidden">
           <button
+            type="button"
             onClick={onClose}
-            className="w-full py-2.5 rounded-xl border border-slate-300 text-slate-700 font-semibold text-xs hover:bg-slate-100 transition-colors"
+            className="w-full py-2.5 px-4 rounded-xl border border-slate-300 bg-slate-50 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-300 text-slate-700 font-bold text-xs transition-colors flex items-center justify-center gap-1.5"
           >
-            Cerrar Ventana
+            <X className="w-4 h-4" />
+            Cancelar / No imprimir
           </button>
         </div>
 
