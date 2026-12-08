@@ -20,10 +20,13 @@ import {
   Palette,
   ChevronLeft,
   ChevronRight,
-  GripVertical
+  GripVertical,
+  PauseCircle,
+  PlayCircle,
+  Users
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { Colegio, Producto, Variante, SesionCaja, ConfiguracionNegocio } from '@/lib/types';
+import { Colegio, Producto, Variante, SesionCaja, ConfiguracionNegocio, Cliente } from '@/lib/types';
 import {
   formatCurrency,
   sortVariantes,
@@ -32,8 +35,10 @@ import {
   getColegioColorStyle,
 } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
+import { loadClientesDirectory, upsertClienteRecord } from '@/lib/clientesHelper';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
+import { PinLoginModal } from './PinLoginModal';
 
 interface CartItem {
   varianteId: string;
@@ -69,6 +74,14 @@ export const POSModule: React.FC<POSModuleProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Directorio de clientes frecuentes y Ventas en Espera ("Parking")
+  const [clientesList, setClientesList] = useState<Cliente[]>([]);
+  const [showClienteSuggestions, setShowClienteSuggestions] = useState(false);
+  const [ventasEnEspera, setVentasEnEspera] = useState<
+    { id: string; createdAt: string; clienteNombre: string; cart: CartItem[] }[]
+  >([]);
+  const [showPinDescuentoModal, setShowPinDescuentoModal] = useState(false);
 
   // Modo organizar cards y color sutil por colegio
   const [editLayoutMode, setEditLayoutMode] = useState(false);
@@ -114,6 +127,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
 
   const POS_ORDER_STORAGE_KEY = 'creacionespipe_pos_order';
   const COLEGIO_COLORS_STORAGE_KEY = 'creacionespipe_colegio_colors';
+  const PAUSED_SALES_STORAGE_KEY = 'creacionespipe_ventas_espera';
 
   const readLocalJson = <T,>(key: string, fallback: T): T => {
     try {
@@ -123,6 +137,53 @@ export const POSModule: React.FC<POSModuleProps> = ({
     } catch {
       return fallback;
     }
+  };
+
+  useEffect(() => {
+    setVentasEnEspera(readLocalJson(PAUSED_SALES_STORAGE_KEY, []));
+    loadClientesDirectory().then(setClientesList);
+  }, []);
+
+  const persistPausedSales = (
+    next: { id: string; createdAt: string; clienteNombre: string; cart: CartItem[] }[]
+  ) => {
+    setVentasEnEspera(next);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(PAUSED_SALES_STORAGE_KEY, JSON.stringify(next));
+      }
+    } catch {
+      // Ignorar
+    }
+  };
+
+  const handlePausarVenta = () => {
+    if (cart.length === 0) return;
+    const etiqueta =
+      clienteNombre.trim() ||
+      `Cliente #${ventasEnEspera.length + 1} (${cart.reduce((s, i) => s + i.cantidad, 0)} prendas)`;
+    const paused = {
+      id: `${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      clienteNombre: etiqueta,
+      cart: [...cart],
+    };
+    persistPausedSales([paused, ...ventasEnEspera]);
+    setCart([]);
+    setClienteNombre('');
+    setClienteTelefono('');
+  };
+
+  const handleRetomarVenta = (pausedId: string) => {
+    const target = ventasEnEspera.find((v) => v.id === pausedId);
+    if (!target) return;
+    if (cart.length > 0) {
+      if (!confirm('¿Deseas pausar o reemplazar el carrito actual para retomar esta venta en espera?')) {
+        return;
+      }
+    }
+    setCart(target.cart);
+    persistPausedSales(ventasEnEspera.filter((v) => v.id !== pausedId));
   };
 
   const loadData = async () => {
@@ -411,8 +472,40 @@ export const POSModule: React.FC<POSModuleProps> = ({
       return;
     }
 
+    // Si es vendedor y aplicó descuento manual, exigir PIN de Administrador
+    if (!isAdmin && totalDescuentos > 0) {
+      setShowPinDescuentoModal(true);
+      return;
+    }
+
+    await ejecutarVentaConfirmada();
+  };
+
+  const ejecutarVentaConfirmada = async () => {
+    if (cart.length === 0 || !cajaDestino) return;
     setProcessingVenta(true);
     try {
+      // 0. Validación fresca de stock real en Supabase (evita sobreventa concurrente)
+      const varianteIds = cart.map((i) => i.varianteId);
+      const { data: freshVars, error: freshErr } = await supabase
+        .from('variantes')
+        .select('id, stock')
+        .in('id', varianteIds);
+
+      if (freshErr) throw freshErr;
+      const freshStockMap = new Map<string, number>();
+      (freshVars || []).forEach((v: any) => freshStockMap.set(v.id, Number(v.stock) || 0));
+
+      for (const item of cart) {
+        const stockReal = freshStockMap.get(item.varianteId) ?? item.stockDisponible;
+        if (stockReal < item.cantidad) {
+          alert(
+            `Stock insuficiente para ${item.nombreProducto} (Talla ${item.talla}). Disponible real en bodega: ${stockReal}.`
+          );
+          await loadData();
+          return;
+        }
+      }
       const efectivoFinal =
         metodoPago === 'efectivo'
           ? numMontoRecibido || totalVenta
@@ -507,9 +600,10 @@ export const POSModule: React.FC<POSModuleProps> = ({
       }
       if (detError) throw detError;
 
-      // 3. Descontar stock de cada variante en la base de datos y registrar en Kardex
+      // 3. Descontar stock real de cada variante en la base de datos y registrar en Kardex
       for (const item of cart) {
-        const nuevoStock = Math.max(0, item.stockDisponible - item.cantidad);
+        const stockActualReal = freshStockMap.get(item.varianteId) ?? item.stockDisponible;
+        const nuevoStock = Math.max(0, stockActualReal - item.cantidad);
         await supabase
           .from('variantes')
           .update({ stock: nuevoStock })
@@ -522,12 +616,19 @@ export const POSModule: React.FC<POSModuleProps> = ({
           talla: item.talla,
           tipo: 'salida_venta',
           cantidad: -item.cantidad,
-          stockAnterior: item.stockDisponible,
+          stockAnterior: stockActualReal,
           stockNuevo: nuevoStock,
           motivo: `Venta POS ${formatNumeroVenta(ventaData.numero_venta, ventaData.id)}`,
           usuarioId: vendedorAsignado?.id || currentUser?.id,
           usuarioNombre: vendedorAsignado?.nombre || currentUser?.nombre || 'Cajero',
         });
+      }
+
+      // Actualizar directorio de clientes frecuentes en segundo plano
+      if (clienteNombre.trim() || clienteTelefono.trim()) {
+        upsertClienteRecord(clienteNombre, clienteTelefono).then(() =>
+          loadClientesDirectory().then(setClientesList)
+        );
       }
 
       // 4. Preparar ticket para impresión y WhatsApp
@@ -910,6 +1011,41 @@ export const POSModule: React.FC<POSModuleProps> = ({
               </span>
             </div>
 
+            {/* Ventas en espera ("Parking") */}
+            {ventasEnEspera.length > 0 && (
+              <div className="px-3 py-2 bg-amber-50 border-b border-amber-200 space-y-1.5">
+                <span className="text-[10px] font-black uppercase text-amber-800 block">
+                  Ventas en Espera ({ventasEnEspera.length}):
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {ventasEnEspera.map((vs) => (
+                    <div
+                      key={vs.id}
+                      className="inline-flex items-center gap-1 bg-white border border-amber-300 rounded-lg px-2 py-1 text-[11px] font-bold text-amber-900 shadow-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleRetomarVenta(vs.id)}
+                        className="flex items-center gap-1 hover:text-blue-700"
+                        title="Retomar esta venta"
+                      >
+                        <PlayCircle className="w-3.5 h-3.5 text-emerald-600" />
+                        <span className="max-w-[130px] truncate">{vs.clienteNombre}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => persistPausedSales(ventasEnEspera.filter((x) => x.id !== vs.id))}
+                        className="text-slate-400 hover:text-rose-600 ml-0.5"
+                        title="Descartar espera"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Lista de Items en Carrito */}
             <div className="p-4 flex-1 overflow-y-auto divide-y divide-slate-100 space-y-3 min-h-[160px] max-h-[320px]">
               {cart.length === 0 ? (
@@ -1078,18 +1214,34 @@ export const POSModule: React.FC<POSModuleProps> = ({
                   </span>
                 </div>
 
+                {!isAdmin && totalDescuentos > 0 && (
+                  <p className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2 text-center">
+                    🔑 Descuento aplicado: requerirá PIN de Administrador al finalizar el cobro.
+                  </p>
+                )}
+
                 {!cajaDestino && (
                   <p className="text-[11px] font-bold text-rose-600 bg-rose-50 border border-rose-200 rounded-xl p-2 text-center">
                     🔒 Abre un turno de caja para habilitar el cobro
                   </p>
                 )}
 
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-4 gap-2">
                   <button
+                    type="button"
                     onClick={() => setCart([])}
-                    className="py-3 px-3 rounded-xl border border-slate-300 text-slate-600 font-bold text-xs hover:bg-slate-200 transition-colors"
+                    className="py-3 px-2 rounded-xl border border-slate-300 text-slate-600 font-bold text-xs hover:bg-slate-200 transition-colors"
                   >
                     Vaciar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePausarVenta}
+                    title="Guardar temporalmente esta venta en espera"
+                    className="py-3 px-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-xs transition-colors flex items-center justify-center gap-1"
+                  >
+                    <PauseCircle className="w-3.5 h-3.5" />
+                    <span>Pausar</span>
                   </button>
                   <button
                     disabled={!cajaDestino}
@@ -1100,7 +1252,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
                       }
                       setShowCobroModal(true);
                     }}
-                    className="py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-sm shadow-md shadow-blue-500/20 transition-all flex items-center justify-center gap-2 disabled:bg-slate-300 disabled:shadow-none disabled:cursor-not-allowed"
+                    className="col-span-2 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-bold text-sm shadow-md shadow-blue-500/20 transition-all flex items-center justify-center gap-2 disabled:bg-slate-300 disabled:shadow-none disabled:cursor-not-allowed"
                   >
                     <span>{cajaDestino ? 'Cobrar' : 'Caja Cerrada'}</span>
                     {cajaDestino ? <Check className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
@@ -1320,18 +1472,72 @@ export const POSModule: React.FC<POSModuleProps> = ({
                 </div>
               )}
 
-              {/* Datos Opcionales del Cliente (para WhatsApp o ticket) */}
-              <div className="space-y-2 pt-2 border-t border-slate-100">
-                <span className="block text-xs font-bold text-slate-500 uppercase">
-                  Datos del Cliente (Opcional)
-                </span>
+              {/* Datos Opcionales del Cliente (con autocompletado de clientes frecuentes) */}
+              <div className="space-y-2 pt-2 border-t border-slate-100 relative">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-500 uppercase flex items-center gap-1">
+                    <Users className="w-3.5 h-3.5 text-slate-400" />
+                    Datos del Cliente (Opcional)
+                  </span>
+                  {clientesList.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowClienteSuggestions((s) => !s)}
+                      className="text-[10px] font-bold text-blue-600 hover:underline"
+                    >
+                      {showClienteSuggestions ? 'Ocultar directorio' : `Clientes frecuentes (${clientesList.length})`}
+                    </button>
+                  )}
+                </div>
+
                 <input
                   type="text"
                   placeholder="Nombre del cliente o acudiente"
                   value={clienteNombre}
-                  onChange={(e) => setClienteNombre(e.target.value)}
+                  onFocus={() => {
+                    if (clientesList.length > 0) setShowClienteSuggestions(true);
+                  }}
+                  onChange={(e) => {
+                    setClienteNombre(e.target.value);
+                    if (clientesList.length > 0) setShowClienteSuggestions(true);
+                  }}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
+
+                {showClienteSuggestions && clientesList.length > 0 && (() => {
+                  const q = `${clienteNombre} ${clienteTelefono}`.trim().toLowerCase();
+                  const matches = clientesList
+                    .filter(
+                      (c) =>
+                        !q ||
+                        c.nombre.toLowerCase().includes(q) ||
+                        (c.telefono && c.telefono.includes(q))
+                    )
+                    .slice(0, 5);
+                  if (matches.length === 0) return null;
+                  return (
+                    <div className="bg-white border border-slate-200 rounded-xl shadow-lg divide-y divide-slate-100 max-h-36 overflow-y-auto">
+                      {matches.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setClienteNombre(c.nombre);
+                            setClienteTelefono(c.telefono || '');
+                            setShowClienteSuggestions(false);
+                          }}
+                          className="w-full px-3 py-2 text-left hover:bg-blue-50 flex items-center justify-between text-xs"
+                        >
+                          <span className="font-bold text-slate-800 truncate">{c.nombre}</span>
+                          <span className="text-[11px] text-slate-500 shrink-0 ml-2">
+                            {c.telefono || ''} {c.total_compras ? `· ${c.total_compras} comp.` : ''}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
+
                 <input
                   type="tel"
                   placeholder="Número de WhatsApp (ej: 3001234567)"
@@ -1373,6 +1579,19 @@ export const POSModule: React.FC<POSModuleProps> = ({
           onClose={() => setTicketParaImprimir(null)}
         />
       )}
+
+      {/* MODAL PIN EXPRÉS PARA AUTORIZAR DESCUENTO DE VENDEDOR */}
+      <PinLoginModal
+        isOpen={showPinDescuentoModal}
+        onClose={() => setShowPinDescuentoModal(false)}
+        requiredRole="admin"
+        title="Autorizar Descuento"
+        description={`Esta venta tiene un descuento de ${formatCurrency(totalDescuentos)}. Solicita el PIN de Administrador para finalizar el cobro.`}
+        onSuccess={() => {
+          setShowPinDescuentoModal(false);
+          ejecutarVentaConfirmada();
+        }}
+      />
 
     </div>
   );

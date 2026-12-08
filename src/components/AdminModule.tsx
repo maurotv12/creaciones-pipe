@@ -22,7 +22,8 @@ import {
   CreditCard,
   Building,
   Save,
-  ShieldAlert
+  ShieldAlert,
+  Download
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -38,6 +39,7 @@ import {
   AjusteVenta
 } from '@/lib/types';
 import { formatCurrency, formatDateTime, sortVariantes, formatNumeroVenta, getDesglosePagoVenta } from '@/lib/formatters';
+import { exportToCsv } from '@/lib/exportCsv';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 import { BulkPriceEditor } from './BulkPriceEditor';
@@ -95,32 +97,56 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   const [usuarioRol, setUsuarioRol] = useState<'admin' | 'vendedor'>('vendedor');
   const [savingUsuario, setSavingUsuario] = useState(false);
 
-  // 5. Reimpresión de tickets y Cambio Masivo de Precios
+  // 5. Reimpresión de tickets, Cambio Masivo de Precios y Rango de Reportes
   const [ticketParaReimprimir, setTicketParaReimprimir] = useState<TicketData | null>(null);
   const [showBulkPriceModal, setShowBulkPriceModal] = useState(false);
+  const [rangoVentas, setRangoVentas] = useState<'mes' | 'trimestre' | 'anio' | 'todo'>('anio');
+
+  const getDesdeVentasIso = () => {
+    const now = new Date();
+    if (rangoVentas === 'mes') {
+      return new Date(now.getFullYear(), now.getMonth(), 1).toISOString();
+    }
+    if (rangoVentas === 'trimestre') {
+      const d = new Date(now);
+      d.setMonth(d.getMonth() - 3);
+      return d.toISOString();
+    }
+    if (rangoVentas === 'anio') {
+      return new Date(now.getFullYear(), 0, 1).toISOString();
+    }
+    return null;
+  };
 
   useEffect(() => {
     loadAllAdminData();
-  }, []);
+  }, [rangoVentas]);
 
   const loadAllAdminData = async () => {
     setLoading(true);
     try {
+      const desdeIso = getDesdeVentasIso();
+      const buildVentasQuery = (withAjustes: boolean) => {
+        let q = supabase
+          .from('ventas')
+          .select(withAjustes ? '*, detalles_venta(*), ajustes_venta(*)' : '*, detalles_venta(*)')
+          .order('created_at', { ascending: false })
+          .limit(5000);
+        if (desdeIso) q = q.gte('created_at', desdeIso);
+        return q;
+      };
+
       const [colRes, catRes, prodRes, venResRaw, pedRes] = await Promise.all([
         supabase.from('colegios').select('*').order('nombre'),
         supabase.from('categorias').select('*').order('nombre'),
         supabase.from('productos').select('*, colegios(*), categorias(*), variantes(*)').order('nombre'),
-        supabase.from('ventas').select('*, detalles_venta(*), ajustes_venta(*)').order('created_at', { ascending: false }).limit(500),
+        buildVentasQuery(true),
         supabase.from('pedidos_confeccion').select('*'),
       ]);
 
       let venRes = venResRaw;
       if (venRes.error) {
-        venRes = await supabase
-          .from('ventas')
-          .select('*, detalles_venta(*)')
-          .order('created_at', { ascending: false })
-          .limit(500);
+        venRes = await buildVentasQuery(false);
       }
 
       if (colRes.data) setColegios(colRes.data);
@@ -373,8 +399,13 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
         email: usuarioEmail.trim() || null,
         telefono: usuarioTelefono.trim() || null,
         documento: usuarioDocumento.trim() || null,
-        pin: usuarioPin.trim() || '0000',
       };
+
+      if (usuarioPin.trim().length > 0) {
+        payload.pin = usuarioPin.trim();
+      } else if (!editingUsuario) {
+        payload.pin = '0000';
+      }
 
       if (usuarioPassword.length > 0) {
         payload.password = usuarioPassword;
@@ -476,9 +507,9 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
     return acc + sub;
   }, 0);
 
-  // Cartera por cobrar de pedidos de confección
+  // Cartera por cobrar de pedidos de confección (excluye entregados y anulados)
   const totalCarteraPorCobrar = pedidos
-    .filter((p) => p.estado !== 'entregado' && p.saldo_pendiente > 0)
+    .filter((p) => p.estado !== 'entregado' && p.estado !== 'anulado' && p.saldo_pendiente > 0)
     .reduce((acc, p) => acc + p.saldo_pendiente, 0);
 
   if (!isAdmin) {
@@ -547,7 +578,60 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       {/* ========================================================= */}
       {activeSubTab === 'reportes' && (
         <div className="space-y-6">
-          
+          {/* Selector de Rango de Ventas y Exportación */}
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-xs font-bold text-slate-600 mr-1">Alcance de ventas:</span>
+              {[
+                { id: 'mes', label: 'Este Mes' },
+                { id: 'trimestre', label: 'Últimos 3 Meses' },
+                { id: 'anio', label: 'Año Actual' },
+                { id: 'todo', label: 'Histórico (hasta 5.000)' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setRangoVentas(opt.id as any)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                    rangoVentas === opt.id
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                exportToCsv(
+                  `reporte_ventas_admin_${new Date().toISOString().slice(0, 10)}`,
+                  ['Numero', 'Fecha', 'Cliente', 'Vendedor', 'Metodo', 'Efectivo Neto', 'Transferencia Neta', 'Neto Total', 'Estado'],
+                  ventas.map((v) => {
+                    const n = v.estado === 'anulada' ? { efectivo: 0, transferencia: 0, total: 0 } : getVentaAdminNeto(v);
+                    return [
+                      formatNumeroVenta(v.numero_venta, v.id),
+                      formatDateTime(v.created_at),
+                      v.cliente_nombre || 'Consumidor Final',
+                      v.vendedor_nombre || '',
+                      v.metodo_pago,
+                      n.efectivo,
+                      n.transferencia,
+                      n.total,
+                      v.estado || 'completada',
+                    ];
+                  })
+                )
+              }
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Exportar Ventas (CSV)</span>
+            </button>
+          </div>
+
           {/* Tarjetas Métricas Clave */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             
@@ -1140,7 +1224,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                   </div>
                   {u.rol === 'admin' && (
                     <span className="text-[10px] font-mono font-bold bg-slate-100 px-2 py-1 rounded-md text-slate-700 shrink-0">
-                      PIN: {u.pin || '----'}
+                      PIN: ••••
                     </span>
                   )}
                 </div>
@@ -1178,7 +1262,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                       setUsuarioEmail(u.email || '');
                       setUsuarioTelefono(u.telefono || '');
                       setUsuarioDocumento(u.documento || '');
-                      setUsuarioPin(u.pin || '0000');
+                      setUsuarioPin('');
                       setUsuarioRol(u.rol);
                       setShowUsuarioModal(true);
                     }}
@@ -1419,9 +1503,10 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                     PIN Exprés (4 dígitos):
                   </label>
                   <input
-                    type="text"
+                    type="password"
+                    inputMode="numeric"
                     maxLength={4}
-                    placeholder="Ej: 1234"
+                    placeholder={editingUsuario ? 'Vacío = mantener' : 'Ej: 1234'}
                     value={usuarioPin}
                     onChange={(e) => setUsuarioPin(e.target.value.replace(/\D/g, ''))}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-center text-sm font-mono font-bold tracking-widest"

@@ -20,12 +20,17 @@ import {
   SlidersHorizontal,
   Wrench,
   CheckCircle2,
-  XCircle
+  XCircle,
+  Archive,
+  ArchiveRestore,
+  Layers,
+  Download
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Colegio, Categoria, Producto, Variante, MovimientoInventario, PrendaRevision } from '@/lib/types';
 import { formatCurrency, formatDateTime, sortVariantes, formatNumeroVenta } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
+import { exportToCsv } from '@/lib/exportCsv';
 import { useAuth } from '@/lib/authContext';
 import { PinLoginModal } from './PinLoginModal';
 
@@ -181,7 +186,15 @@ export const InventarioModule: React.FC = () => {
   const [productos, setProductos] = useState<Producto[]>([]);
   const [selectedColegio, setSelectedColegio] = useState<string>('todos');
   const [searchQuery, setSearchQuery] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
+
+  // Modal Ingreso Masivo de Lote por Prenda (Tabla de todas sus tallas)
+  const [loteProducto, setLoteProducto] = useState<Producto | null>(null);
+  const [loteCantidades, setLoteCantidades] = useState<Record<string, string>>({});
+  const [loteCostos, setLoteCostos] = useState<Record<string, string>>({});
+  const [loteMotivo, setLoteMotivo] = useState('');
+  const [savingLote, setSavingLote] = useState(false);
 
   const { isAdmin, currentUser } = useAuth();
   const [showAdminPinModal, setShowAdminPinModal] = useState(false);
@@ -927,25 +940,175 @@ export const InventarioModule: React.FC = () => {
     }
   };
 
-  // Eliminar producto
-  const handleEliminarProducto = async (id: string) => {
-    if (!confirm('¿Estás seguro de eliminar esta prenda y todas sus tallas del inventario?')) return;
+  // Archivar o reactivar producto (conserva Kardex histórico intacto)
+  const handleToggleActivoProducto = async (prod: Producto) => {
+    const accion = prod.activo ? 'archivar' : 'reactivar';
+    const msg = prod.activo
+      ? `¿Archivar "${prod.nombre}"? Dejará de aparecer en Caja POS pero conservarás todo su historial de ventas y Kardex.`
+      : `¿Reactivar "${prod.nombre}" para volver a venderlo en Caja POS?`;
+    if (!confirm(msg)) return;
     try {
-      const { error } = await supabase.from('productos').delete().eq('id', id);
+      const { error } = await supabase
+        .from('productos')
+        .update({ activo: !prod.activo })
+        .eq('id', prod.id);
       if (error) throw error;
-      setProductos((prev) => prev.filter((p) => p.id !== id));
+      setProductos((prev) =>
+        prev.map((p) => (p.id === prod.id ? { ...p, activo: !prod.activo } : p))
+      );
     } catch (err: any) {
-      alert('Error eliminando producto: ' + err.message);
+      alert(`Error al ${accion} prenda: ` + err.message);
     }
   };
 
+  // Abrir modal de Ingreso Masivo de Lote por Tallas
+  const abrirModalIngresoLote = (prod: Producto) => {
+    const initialCantidades: Record<string, string> = {};
+    const initialCostos: Record<string, string> = {};
+    (prod.variantes || []).forEach((v) => {
+      initialCantidades[v.id] = '';
+      initialCostos[v.id] =
+        v.costo_unitario && Number(v.costo_unitario) > 0 ? String(v.costo_unitario) : '';
+    });
+    setLoteCantidades(initialCantidades);
+    setLoteCostos(initialCostos);
+    setLoteMotivo('');
+    setLoteProducto(prod);
+  };
+
+  const handleGuardarIngresoLote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loteProducto) return;
+    const variantes = loteProducto.variantes || [];
+    const entries = variantes
+      .map((v) => ({
+        variante: v,
+        qty: parseInt(loteCantidades[v.id] || '0', 10) || 0,
+        costoStr: loteCostos[v.id] ?? '',
+      }))
+      .filter((x) => x.qty > 0);
+
+    if (entries.length === 0) {
+      alert('Ingresa al menos 1 unidad en alguna talla para registrar el lote.');
+      return;
+    }
+
+    setSavingLote(true);
+    try {
+      for (const item of entries) {
+        const { data: freshVar, error: freshErr } = await supabase
+          .from('variantes')
+          .select('stock, costo_unitario')
+          .eq('id', item.variante.id)
+          .single();
+
+        if (freshErr || !freshVar) throw freshErr || new Error('No se encontró la talla');
+
+        const stockAnterior = freshVar.stock || 0;
+        const stockNuevo = stockAnterior + item.qty;
+        const updateData: Record<string, any> = { stock: stockNuevo };
+        if (isAdmin && item.costoStr.trim() !== '') {
+          const parsedCost = parseFloat(item.costoStr);
+          if (!isNaN(parsedCost) && parsedCost >= 0) {
+            updateData.costo_unitario = parsedCost;
+          }
+        }
+
+        const { error: updErr } = await supabase
+          .from('variantes')
+          .update(updateData)
+          .eq('id', item.variante.id);
+
+        if (updErr) throw updErr;
+
+        await registrarMovimientoInventario({
+          varianteId: item.variante.id,
+          productoId: loteProducto.id,
+          productoNombre: `${loteProducto.nombre} (${loteProducto.colegios?.nombre || 'General'})`,
+          talla: item.variante.talla,
+          tipo: 'entrada_lote',
+          cantidad: item.qty,
+          stockAnterior,
+          stockNuevo,
+          motivo: loteMotivo.trim() || 'Ingreso masivo de lote por tallas',
+          usuarioId: currentUser?.id,
+          usuarioNombre: currentUser?.nombre || 'Administrador',
+        });
+      }
+
+      setLoteProducto(null);
+      await loadAll();
+      alert(`Lote ingresado con éxito en ${entries.length} talla(s).`);
+    } catch (err: any) {
+      alert('Error registrando lote: ' + err.message);
+    } finally {
+      setSavingLote(false);
+    }
+  };
+
+  const handleExportInventarioCsv = () => {
+    const headers = isAdmin
+      ? [
+          'Colegio',
+          'Prenda',
+          'Categoría',
+          'Origen',
+          'Talla',
+          'Precio Venta',
+          'Costo Unitario',
+          'Stock',
+          'Stock Mínimo',
+          'Valor Venta',
+          'Valor Costo',
+          'Estado',
+        ]
+      : ['Colegio', 'Prenda', 'Categoría', 'Talla', 'Precio Venta', 'Stock', 'Stock Mínimo', 'Estado'];
+
+    const rows: (string | number)[][] = [];
+    for (const p of filteredProductos) {
+      for (const v of p.variantes || []) {
+        const estado = p.activo ? 'Activo' : 'Archivado';
+        if (isAdmin) {
+          const costo = Number(v.costo_unitario) || 0;
+          rows.push([
+            p.colegios?.nombre || 'General',
+            p.nombre,
+            p.categorias?.nombre || '',
+            p.tipo_origen === 'reventa' ? 'Reventa' : 'Confección propia',
+            v.talla,
+            v.precio,
+            costo,
+            v.stock,
+            v.stock_minimo,
+            v.precio * v.stock,
+            costo * v.stock,
+            estado,
+          ]);
+        } else {
+          rows.push([
+            p.colegios?.nombre || 'General',
+            p.nombre,
+            p.categorias?.nombre || '',
+            v.talla,
+            v.precio,
+            v.stock,
+            v.stock_minimo,
+            estado,
+          ]);
+        }
+      }
+    }
+    exportToCsv(`inventario_${new Date().toISOString().slice(0, 10)}`, headers, rows);
+  };
+
   const filteredProductos = productos.filter((p) => {
+    const matchesActive = showArchived ? true : p.activo;
     const matchesColegio = selectedColegio === 'todos' || p.colegio_id === selectedColegio;
     const matchesSearch =
       p.nombre.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.colegios?.nombre?.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.variantes?.some((v) => v.talla.toLowerCase().includes(searchQuery.toLowerCase()));
-    return matchesColegio && matchesSearch;
+    return matchesActive && matchesColegio && matchesSearch;
   });
 
   const filteredMovimientos = movimientos.filter((m) => {
@@ -999,6 +1162,15 @@ export const InventarioModule: React.FC = () => {
                     {prendasRevision.filter((r) => r.estado === 'pendiente_arreglo').length}
                   </span>
                 )}
+              </button>
+
+              <button
+                onClick={handleExportInventarioCsv}
+                className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold transition-colors"
+                title="Descargar inventario completo en archivo CSV para Excel"
+              >
+                <Download className="w-4 h-4 text-emerald-700" />
+                <span>Exportar Excel (CSV)</span>
               </button>
 
               <button
@@ -1066,15 +1238,28 @@ export const InventarioModule: React.FC = () => {
           </select>
         </div>
 
-        <div className="relative sm:col-span-2">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            placeholder="Buscar por prenda, colegio o talla..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white"
-          />
+        <div className="relative sm:col-span-2 flex flex-col sm:flex-row gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              placeholder="Buscar por prenda, colegio o talla..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white"
+            />
+          </div>
+          {isAdmin && (
+            <label className="inline-flex items-center gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 cursor-pointer whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={showArchived}
+                onChange={(e) => setShowArchived(e.target.checked)}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              Ver archivadas
+            </label>
+          )}
         </div>
       </div>
 
@@ -1130,8 +1315,15 @@ export const InventarioModule: React.FC = () => {
                         )}
                       </span>
                     )}
+                    {!prod.activo && (
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-200">
+                        Archivada
+                      </span>
+                    )}
                   </div>
-                  <h3 className="text-base font-bold text-slate-900 mt-1.5">{prod.nombre}</h3>
+                  <h3 className={`text-base font-bold mt-1.5 ${prod.activo ? 'text-slate-900' : 'text-slate-400 line-through'}`}>
+                    {prod.nombre}
+                  </h3>
                   {prod.descripcion && (
                     <p className="text-xs text-slate-500 mt-0.5">{prod.descripcion}</p>
                   )}
@@ -1139,6 +1331,17 @@ export const InventarioModule: React.FC = () => {
 
                 {isAdmin && (
                   <div className="flex items-center gap-1 shrink-0">
+                    {(prod.variantes?.length || 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => abrirModalIngresoLote(prod)}
+                        className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold transition-colors flex items-center gap-1"
+                        title="Ingreso masivo de lote por todas las tallas"
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        <span>Lote</span>
+                      </button>
+                    )}
                     <button
                       onClick={() => abrirModalEditarProducto(prod)}
                       className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors"
@@ -1162,11 +1365,16 @@ export const InventarioModule: React.FC = () => {
                       <Plus className="w-4 h-4" />
                     </button>
                     <button
-                      onClick={() => handleEliminarProducto(prod.id)}
-                      className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                      title="Eliminar prenda"
+                      type="button"
+                      onClick={() => handleToggleActivoProducto(prod)}
+                      className={`p-1.5 rounded-lg transition-colors ${
+                        prod.activo
+                          ? 'text-slate-400 hover:text-amber-600 hover:bg-amber-50'
+                          : 'text-emerald-600 hover:bg-emerald-50'
+                      }`}
+                      title={prod.activo ? 'Archivar prenda (conserva Kardex)' : 'Reactivar prenda'}
                     >
-                      <Trash2 className="w-4 h-4" />
+                      {prod.activo ? <Archive className="w-4 h-4" /> : <ArchiveRestore className="w-4 h-4" />}
                     </button>
                   </div>
                 )}
@@ -1723,12 +1931,38 @@ export const InventarioModule: React.FC = () => {
                   Auditoría completa de ingresos de taller, ventas, anulaciones y ajustes físicos.
                 </p>
               </div>
-              <button
-                onClick={() => setShowKardexModal(false)}
-                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportToCsv(
+                      `kardex_${new Date().toISOString().slice(0, 10)}`,
+                      ['Fecha', 'Prenda', 'Talla', 'Tipo', 'Cantidad', 'Stock Anterior', 'Stock Nuevo', 'Responsable', 'Motivo'],
+                      filteredMovimientos.map((m) => [
+                        formatDateTime(m.created_at),
+                        m.producto_nombre,
+                        m.talla,
+                        m.tipo,
+                        m.cantidad,
+                        m.stock_anterior,
+                        m.stock_nuevo,
+                        m.usuario_nombre || '',
+                        m.motivo || '',
+                      ])
+                    )
+                  }
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Exportar CSV</span>
+                </button>
+                <button
+                  onClick={() => setShowKardexModal(false)}
+                  className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -2363,6 +2597,116 @@ export const InventarioModule: React.FC = () => {
                   ))
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: INGRESO MASIVO DE LOTE POR TALLAS (SOLO ADMIN) */}
+      {loteProducto && isAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-2xl w-full p-6 border border-slate-200 space-y-4 my-auto max-h-[90vh] flex flex-col">
+            <div className="flex justify-between items-start border-b border-slate-100 pb-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                  Ingreso Masivo de Taller / Proveedor
+                </span>
+                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 mt-0.5">
+                  <Layers className="w-5 h-5 text-emerald-600" />
+                  <span>
+                    {loteProducto.nombre} ({loteProducto.colegios?.nombre || 'General'})
+                  </span>
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLoteProducto(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleGuardarIngresoLote} className="space-y-4 flex-1 flex flex-col overflow-hidden">
+              <div className="overflow-y-auto border border-slate-200 rounded-2xl flex-1">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-500 text-[10px] font-bold uppercase sticky top-0">
+                    <tr>
+                      <th className="py-2.5 px-3">Talla</th>
+                      <th className="py-2.5 px-3 text-center">Stock Actual</th>
+                      <th className="py-2.5 px-3 text-center">Sumar (+)</th>
+                      <th className="py-2.5 px-3 text-right">Costo Unit. (Opc.)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(loteProducto.variantes || []).map((v) => {
+                      const addQty = parseInt(loteCantidades[v.id] || '0', 10) || 0;
+                      return (
+                        <tr key={v.id} className={addQty > 0 ? 'bg-emerald-50/40' : ''}>
+                          <td className="py-2.5 px-3 font-bold text-slate-900">Talla {v.talla}</td>
+                          <td className="py-2.5 px-3 text-center text-slate-600">
+                            {v.stock} {addQty > 0 && <span className="text-emerald-700 font-bold">→ {v.stock + addQty}</span>}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            <input
+                              type="number"
+                              min="0"
+                              placeholder="0"
+                              value={loteCantidades[v.id] ?? ''}
+                              onChange={(e) =>
+                                setLoteCantidades((prev) => ({ ...prev, [v.id]: e.target.value }))
+                              }
+                              className="w-20 px-2.5 py-1.5 bg-white border border-slate-300 rounded-lg text-center font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500"
+                            />
+                          </td>
+                          <td className="py-2.5 px-3 text-right">
+                            <input
+                              type="number"
+                              min="0"
+                              placeholder={v.costo_unitario ? String(v.costo_unitario) : '0'}
+                              value={loteCostos[v.id] ?? ''}
+                              onChange={(e) =>
+                                setLoteCostos((prev) => ({ ...prev, [v.id]: e.target.value }))
+                              }
+                              className="w-28 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-right font-semibold text-slate-800"
+                            />
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                  Motivo / Referencia del Lote (se guarda en Kardex):
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej: Lote #15 taller confección / Compra proveedor..."
+                  value={loteMotivo}
+                  onChange={(e) => setLoteMotivo(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setLoteProducto(null)}
+                  className="flex-1 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingLote}
+                  className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-500/20 disabled:opacity-50"
+                >
+                  {savingLote ? 'Guardando lote...' : 'Ingresar Lote a Stock'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

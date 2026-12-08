@@ -20,12 +20,14 @@ import {
   Lock,
   RotateCcw,
   RefreshCw,
-  AlertTriangle
+  AlertTriangle,
+  Download
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Venta, DetalleVenta, ConfiguracionNegocio, SesionCaja, AjusteVenta } from '@/lib/types';
 import { formatCurrency, formatDateTime, formatNumeroVenta, getDesglosePagoVenta } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
+import { exportToCsv } from '@/lib/exportCsv';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 import { PinLoginModal } from './PinLoginModal';
@@ -505,13 +507,57 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
           </p>
         </div>
 
-        <button
-          onClick={loadVentas}
-          className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all self-start sm:self-auto"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>Actualizar Lista</span>
-        </button>
+        <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() =>
+              exportToCsv(
+                `ventas_${new Date().toISOString().slice(0, 10)}`,
+                [
+                  'Numero',
+                  'Fecha',
+                  'Cliente',
+                  'Telefono',
+                  'Vendedor',
+                  'Metodo',
+                  'Efectivo Neto',
+                  'Transferencia Neta',
+                  'Total Original',
+                  'Neto Actual',
+                  'Estado',
+                ],
+                filteredVentas.map((v) => {
+                  const n = getNetoVenta(v);
+                  return [
+                    formatNumeroVenta(v.numero_venta, v.id),
+                    formatDateTime(v.created_at),
+                    v.cliente_nombre || 'Consumidor Final',
+                    v.cliente_telefono || '',
+                    v.vendedor_nombre || '',
+                    v.metodo_pago,
+                    n.efectivo,
+                    n.transferencia,
+                    v.total,
+                    v.estado === 'anulada' ? 0 : n.total,
+                    v.estado || 'completada',
+                  ];
+                })
+              )
+            }
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 rounded-xl text-xs font-bold transition-all"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Exportar Excel (CSV)</span>
+          </button>
+
+          <button
+            onClick={loadVentas}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Actualizar Lista</span>
+          </button>
+        </div>
       </div>
 
       {/* Tarjetas de Métricas del Período */}
@@ -1120,7 +1166,38 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
                         </span>
                         <span>Autorizó: <strong>{aj.autorizado_por || 'Admin'}</strong></span>
                       </div>
-                      <div className="text-slate-600 italic">Motivo: {aj.motivo}</div>
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <div className="text-slate-600 italic">Motivo: {aj.motivo}</div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTicketParaImprimir({
+                              tipo: 'ajuste_venta',
+                              ventaId: selectedVentaForDetail.id,
+                              numeroVenta: selectedVentaForDetail.numero_venta,
+                              fecha: aj.created_at,
+                              clienteNombre: selectedVentaForDetail.cliente_nombre || undefined,
+                              clienteTelefono: selectedVentaForDetail.cliente_telefono || undefined,
+                              ajusteTipo: aj.tipo,
+                              ajusteDevueltos: (aj.items_devueltos || []).map(
+                                (i) => `${i.cantidad}x ${i.nombre_producto} (T.${i.talla})`
+                              ),
+                              ajusteEntregados: (aj.items_entregados || []).map(
+                                (i) => `${i.cantidad}x ${i.nombre_producto} (T.${i.talla})`
+                              ),
+                              ajusteDiferencia: aj.diferencia_monto,
+                              ajusteMetodo: aj.metodo_pago,
+                              ajusteMotivo: aj.motivo,
+                              ajusteAutorizadoPor: aj.autorizado_por || undefined,
+                            });
+                            setSelectedVentaForDetail(null);
+                          }}
+                          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 text-[10px] font-bold"
+                        >
+                          <Printer className="w-3 h-3" />
+                          <span>Comprobante</span>
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1277,10 +1354,13 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
           venta={ventaParaAjuste}
           sesionActiva={sesionActiva}
           onClose={() => setVentaParaAjuste(null)}
-          onSuccess={() => {
+          onSuccess={(_nota, ticketAjuste) => {
             setVentaParaAjuste(null);
             loadVentas();
             if (onRefreshData) onRefreshData();
+            if (ticketAjuste) {
+              setTicketParaImprimir(ticketAjuste);
+            }
           }}
         />
       )}

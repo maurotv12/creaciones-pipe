@@ -101,4 +101,4 @@ export function getServerSupabase() {
 }
 
 export const SAFE_USER_COLUMNS =
-  'id, nombre, username, email, telefono, documento, pin, rol, activo, created_at';
+  'id, nombre, username, email, telefono, documento, rol, activo, created_at';

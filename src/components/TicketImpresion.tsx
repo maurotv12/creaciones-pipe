@@ -6,7 +6,7 @@ import { ConfiguracionNegocio } from '@/lib/types';
 import { formatCurrency, formatDateTime, formatDate, generateWhatsAppLink, formatNumeroVenta } from '@/lib/formatters';
 
 export interface TicketData {
-  tipo: 'venta' | 'pedido' | 'cierre_caja';
+  tipo: 'venta' | 'pedido' | 'cierre_caja' | 'ajuste_venta';
   titulo?: string;
   numeroVenta?: number | null;
   ventaId?: string;
@@ -46,6 +46,14 @@ export interface TicketData {
   efectivoEsperado?: number;
   efectivoContado?: number;
   diferencia?: number;
+  // Para comprobante de cambio o devolución
+  ajusteTipo?: 'cambio' | 'devolucion_parcial' | 'devolucion_total';
+  ajusteDevueltos?: string[];
+  ajusteEntregados?: string[];
+  ajusteDiferencia?: number;
+  ajusteMetodo?: string;
+  ajusteMotivo?: string;
+  ajusteAutorizadoPor?: string;
 }
 
 interface TicketImpresionProps {
@@ -133,6 +141,47 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
       msg += `Abono Realizado: ${formatCurrency(data.abonoRecibido || 0)}\n`;
       msg += `*SALDO PENDIENTE: ${formatCurrency(data.saldoPendiente || 0)}*\n`;
       if (data.notas) msg += `📝 Notas: ${data.notas}\n`;
+    } else if (data.tipo === 'cierre_caja') {
+      msg += `🔐 *ARQUEO Y CIERRE DE CAJA*\n`;
+      msg += `📅 Fecha: ${formatDateTime(data.fecha)}\n`;
+      if (data.vendedorNombre) msg += `👤 Cajero: ${data.vendedorNombre}\n`;
+      msg += `--------------------------------\n`;
+      msg += `Base Apertura: ${formatCurrency(data.montoApertura || 0)}\n`;
+      msg += `(+) Ventas Efectivo: ${formatCurrency(data.totalVentasEfectivo || 0)}\n`;
+      msg += `(+) Abonos Efectivo: ${formatCurrency(data.totalAbonosEfectivo || 0)}\n`;
+      msg += `(-) Gastos/Salidas: ${formatCurrency(data.totalEgresos || 0)}\n`;
+      msg += `--------------------------------\n`;
+      msg += `*Esperado en Caja: ${formatCurrency(data.efectivoEsperado || 0)}*\n`;
+      msg += `*Contado Físico: ${formatCurrency(data.efectivoContado || 0)}*\n`;
+      msg += `Diferencia: ${formatCurrency(data.diferencia || 0)}\n`;
+    } else if (data.tipo === 'ajuste_venta') {
+      const numStr = (data.numeroVenta || data.ventaId) ? ` ${formatNumeroVenta(data.numeroVenta, data.ventaId)}` : '';
+      msg += `🔄 *COMPROBANTE DE ${data.ajusteTipo === 'cambio' ? 'CAMBIO' : 'DEVOLUCIÓN'}${numStr}*\n`;
+      msg += `📅 Fecha: ${formatDateTime(data.fecha)}\n`;
+      if (data.clienteNombre) msg += `👤 Cliente: ${data.clienteNombre}\n`;
+      msg += `--------------------------------\n`;
+      if (data.ajusteDevueltos && data.ajusteDevueltos.length > 0) {
+        msg += `📥 *Prenda(s) recibida(s):*\n`;
+        data.ajusteDevueltos.forEach((line) => {
+          msg += `• ${line}\n`;
+        });
+      }
+      if (data.ajusteEntregados && data.ajusteEntregados.length > 0) {
+        msg += `📤 *Prenda(s) entregada(s):*\n`;
+        data.ajusteEntregados.forEach((line) => {
+          msg += `• ${line}\n`;
+        });
+      }
+      msg += `--------------------------------\n`;
+      const diff = data.ajusteDiferencia || 0;
+      if (diff > 0) {
+        msg += `💵 Excedente pagado: ${formatCurrency(diff)} (${data.ajusteMetodo || 'efectivo'})\n`;
+      } else if (diff < 0) {
+        msg += `💵 Valor devuelto: ${formatCurrency(Math.abs(diff))} (${data.ajusteMetodo || 'efectivo'})\n`;
+      } else {
+        msg += `✅ Cambio sin excedente ($0)\n`;
+      }
+      if (data.ajusteMotivo) msg += `📝 Motivo: ${data.ajusteMotivo}\n`;
     }
 
     msg += `--------------------------------\n`;
@@ -159,7 +208,13 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
           <div className="flex items-center gap-2 text-emerald-600">
             <CheckCircle2 className="w-5 h-5" />
             <span className="font-bold text-slate-800 text-sm">
-              {data.tipo === 'venta' ? '¡Venta Registrada con Éxito!' : data.tipo === 'pedido' ? '¡Pedido Registrado con Éxito!' : 'Arqueo de Caja'}
+              {data.tipo === 'venta'
+                ? '¡Venta Registrada con Éxito!'
+                : data.tipo === 'pedido'
+                  ? '¡Pedido Registrado con Éxito!'
+                  : data.tipo === 'ajuste_venta'
+                    ? 'Comprobante de Cambio / Devolución'
+                    : 'Arqueo de Caja'}
             </span>
           </div>
           <button
@@ -376,6 +431,68 @@ export const TicketImpresion: React.FC<TicketImpresionProps> = ({
                     <span>{formatCurrency(data.diferencia || 0)}</span>
                   </div>
                 </div>
+              </>
+            )}
+
+            {/* CUERPO: COMPROBANTE DE CAMBIO O DEVOLUCIÓN */}
+            {data.tipo === 'ajuste_venta' && (
+              <>
+                <div className="text-center font-bold mb-2">
+                  {data.ajusteTipo === 'cambio' ? 'COMPROBANTE DE CAMBIO' : 'COMPROBANTE DE DEVOLUCIÓN'}{' '}
+                  {(data.numeroVenta || data.ventaId) && (
+                    <span>{formatNumeroVenta(data.numeroVenta, data.ventaId)}</span>
+                  )}
+                </div>
+                {data.clienteNombre && <p><strong>Cliente:</strong> {data.clienteNombre}</p>}
+                {data.ajusteAutorizadoPor && (
+                  <p className="text-[10px] text-slate-600">Autorizó: {data.ajusteAutorizadoPor}</p>
+                )}
+
+                <div className="border-t border-dashed border-slate-300 my-2" />
+
+                {data.ajusteDevueltos && data.ajusteDevueltos.length > 0 && (
+                  <div className="mb-2">
+                    <p className="font-bold text-[10px] uppercase">Recibido del cliente:</p>
+                    {data.ajusteDevueltos.map((line, i) => (
+                      <p key={i} className="text-[11px]">• {line}</p>
+                    ))}
+                  </div>
+                )}
+
+                {data.ajusteEntregados && data.ajusteEntregados.length > 0 && (
+                  <div className="mb-2">
+                    <p className="font-bold text-[10px] uppercase">Entregado al cliente:</p>
+                    {data.ajusteEntregados.map((line, i) => (
+                      <p key={i} className="text-[11px]">• {line}</p>
+                    ))}
+                  </div>
+                )}
+
+                <div className="border-t border-dashed border-slate-400 my-2" />
+
+                <div className="flex justify-between font-bold">
+                  <span>
+                    {(data.ajusteDiferencia || 0) > 0
+                      ? 'Excedente pagado:'
+                      : (data.ajusteDiferencia || 0) < 0
+                        ? 'Valor devuelto:'
+                        : 'Diferencia:'}
+                  </span>
+                  <span>
+                    {(data.ajusteDiferencia || 0) === 0
+                      ? '$0'
+                      : formatCurrency(Math.abs(data.ajusteDiferencia || 0))}
+                  </span>
+                </div>
+                {data.ajusteMetodo && data.ajusteMetodo !== 'ninguno' && (
+                  <div className="flex justify-between text-[10px]">
+                    <span>Método:</span>
+                    <span className="uppercase">{data.ajusteMetodo}</span>
+                  </div>
+                )}
+                {data.ajusteMotivo && (
+                  <p className="text-[10px] mt-1.5 text-slate-600">Motivo: {data.ajusteMotivo}</p>
+                )}
               </>
             )}
 

@@ -35,12 +35,13 @@ import {
 import { registrarMovimientoInventario } from '@/lib/kardex';
 import { useAuth } from '@/lib/authContext';
 import { PinLoginModal } from './PinLoginModal';
+import { TicketData } from './TicketImpresion';
 
 interface CambioDevolucionModalProps {
   venta: Venta;
   sesionActiva: SesionCaja | null;
   onClose: () => void;
-  onSuccess: (notaTicket?: string) => void;
+  onSuccess: (notaTicket?: string, ticketAjuste?: TicketData) => void;
 }
 
 type CondicionPrenda = 'buen_estado' | 'arreglo' | 'perdida_total';
@@ -602,7 +603,30 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
           ? `Cambio ${numVentaFmt}: Devuelve ${selectedReturns.map((r) => `${r.cantidad}x ${r.nombreProducto} (T.${r.talla})`).join(', ')} -> Lleva ${replacementItems.map((i) => `${i.cantidad}x ${i.nombreProducto} (T.${i.talla})`).join(', ')}`
           : `Devolución ${numVentaFmt}: ${selectedReturns.map((r) => `${r.cantidad}x ${r.nombreProducto} (T.${r.talla})`).join(', ')} (${formatCurrency(Math.abs(diferenciaMonto))})`;
 
-      onSuccess(resumenTexto);
+      const ticketAjuste: TicketData = {
+        tipo: 'ajuste_venta',
+        ventaId: venta.id,
+        numeroVenta: venta.numero_venta,
+        fecha: new Date().toISOString(),
+        clienteNombre: venta.cliente_nombre || undefined,
+        clienteTelefono: venta.cliente_telefono || undefined,
+        ajusteTipo: tipoAjuste,
+        ajusteDevueltos: selectedReturns.map(
+          (r) => `${r.cantidad}x ${r.nombreProducto} (T.${r.talla})`
+        ),
+        ajusteEntregados:
+          modo === 'cambio'
+            ? replacementItems.map(
+                (i) => `${i.cantidad}x ${i.nombreProducto} (T.${i.talla})`
+              )
+            : [],
+        ajusteDiferencia: diferenciaMonto,
+        ajusteMetodo: metodoAjuste,
+        ajusteMotivo: motivo.trim(),
+        ajusteAutorizadoPor: autorizadorNombre,
+      };
+
+      onSuccess(resumenTexto, ticketAjuste);
     } catch (err: any) {
       console.error('Error al procesar cambio/devolución:', err);
       alert('Error al procesar el ajuste: ' + (err.message || err));

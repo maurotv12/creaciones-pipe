@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import bcrypt from 'bcryptjs';
 import {
   getServerSupabase,
   SESSION_COOKIE_NAME,
@@ -49,7 +50,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const matched = (data || []).find((u) => u.pin === pin);
+    let matched: (typeof data extends (infer T)[] ? T : any) | undefined;
+    for (const u of data || []) {
+      if (!u.pin) continue;
+      if (u.pin.startsWith('$2')) {
+        const ok = await bcrypt.compare(pin, u.pin);
+        if (ok) {
+          matched = u;
+          break;
+        }
+      } else if (u.pin === pin) {
+        matched = u;
+        break;
+      }
+    }
     if (!matched) {
       return NextResponse.json(
         { success: false, message: 'PIN incorrecto. Intenta de nuevo.' },

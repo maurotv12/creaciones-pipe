@@ -15,12 +15,18 @@ import {
   MessageCircle,
   Printer,
   ChevronRight,
-  School
+  School,
+  Ban,
+  Users,
+  Lock
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { PedidoConfeccion, Abono, Colegio, SesionCaja, ConfiguracionNegocio } from '@/lib/types';
+import { PedidoConfeccion, Abono, Colegio, SesionCaja, ConfiguracionNegocio, Cliente } from '@/lib/types';
 import { formatCurrency, formatDate, formatDateTime, generateWhatsAppLink } from '@/lib/formatters';
+import { loadClientesDirectory, upsertClienteRecord } from '@/lib/clientesHelper';
+import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
+import { PinLoginModal } from './PinLoginModal';
 
 interface ConfeccionModuleProps {
   sesionActiva: SesionCaja | null;
@@ -31,8 +37,11 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
   sesionActiva,
   config
 }) => {
+  const { currentUser, isAdmin } = useAuth();
   const [pedidos, setPedidos] = useState<PedidoConfeccion[]>([]);
   const [colegios, setColegios] = useState<Colegio[]>([]);
+  const [clientesList, setClientesList] = useState<Cliente[]>([]);
+  const [showClienteSuggestions, setShowClienteSuggestions] = useState(false);
   const [filterEstado, setFilterEstado] = useState<string>('todos');
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
@@ -45,11 +54,20 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
   const [descripcionPrenda, setDescripcionPrenda] = useState('');
   const [tallaOMedidas, setTallaOMedidas] = useState('');
   const [total, setTotal] = useState('');
+  const [costoEstimado, setCostoEstimado] = useState('');
   const [abonoInicial, setAbonoInicial] = useState('');
   const [metodoPagoAbono, setMetodoPagoAbono] = useState<'efectivo' | 'transferencia'>('efectivo');
   const [fechaEntrega, setFechaEntrega] = useState('');
   const [notas, setNotas] = useState('');
   const [savingPedido, setSavingPedido] = useState(false);
+
+  // Anulación de Pedido
+  const [pedidoParaAnular, setPedidoParaAnular] = useState<PedidoConfeccion | null>(null);
+  const [motivoAnulacion, setMotivoAnulacion] = useState('');
+  const [metodoDevolucionAnulacion, setMetodoDevolucionAnulacion] = useState<'ninguno' | 'efectivo' | 'transferencia'>('efectivo');
+  const [showPinAnularModal, setShowPinAnularModal] = useState(false);
+  const [authorizedAdminName, setAuthorizedAdminName] = useState<string | null>(null);
+  const [anulandoPedido, setAnulandoPedido] = useState(false);
 
   // Modal Registrar Abono adicional
   const [selectedPedidoForAbono, setSelectedPedidoForAbono] = useState<PedidoConfeccion | null>(null);
@@ -63,6 +81,7 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
   useEffect(() => {
     loadPedidos();
     loadColegios();
+    loadClientesDirectory().then(setClientesList);
   }, []);
 
   const loadColegios = async () => {
@@ -107,27 +126,47 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
       return;
     }
 
+    if (numAbono > 0 && metodoPagoAbono === 'efectivo' && !sesionActiva) {
+      alert('Debes tener un turno de caja abierto en Turno Caja para recibir un abono en efectivo (o selecciona Transferencia).');
+      return;
+    }
+
     setSavingPedido(true);
     try {
       const saldo = numTotal - numAbono;
+      const numCosto = isAdmin ? parseFloat(costoEstimado) || 0 : 0;
 
       // 1. Crear pedido
-      const { data: pedidoData, error: pedidoError } = await supabase
+      const pedidoPayload: any = {
+        cliente_nombre: clienteNombre.trim(),
+        cliente_telefono: clienteTelefono.trim(),
+        colegio_id: colegioId || null,
+        descripcion_prenda: descripcionPrenda.trim(),
+        talla_o_medidas: tallaOMedidas.trim() || 'Estándar',
+        total: numTotal,
+        costo_estimado: numCosto,
+        saldo_pendiente: saldo,
+        fecha_entrega_estimada: fechaEntrega || null,
+        estado: 'pendiente',
+        notas: notas.trim() || null,
+      };
+
+      let { data: pedidoData, error: pedidoError } = await supabase
         .from('pedidos_confeccion')
-        .insert({
-          cliente_nombre: clienteNombre.trim(),
-          cliente_telefono: clienteTelefono.trim(),
-          colegio_id: colegioId || null,
-          descripcion_prenda: descripcionPrenda.trim(),
-          talla_o_medidas: tallaOMedidas.trim() || 'Estándar',
-          total: numTotal,
-          saldo_pendiente: saldo,
-          fecha_entrega_estimada: fechaEntrega || null,
-          estado: 'pendiente',
-          notas: notas.trim() || null,
-        })
+        .insert(pedidoPayload)
         .select(`*, colegios (*)`)
         .single();
+
+      if (pedidoError && (pedidoError.message?.includes('costo_estimado') || pedidoError.code === 'PGRST204')) {
+        delete pedidoPayload.costo_estimado;
+        const retry = await supabase
+          .from('pedidos_confeccion')
+          .insert(pedidoPayload)
+          .select(`*, colegios (*)`)
+          .single();
+        pedidoData = retry.data;
+        pedidoError = retry.error;
+      }
 
       if (pedidoError) throw pedidoError;
 
@@ -141,6 +180,10 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
         });
         if (abonoError) throw abonoError;
       }
+
+      upsertClienteRecord(clienteNombre, clienteTelefono).then(() =>
+        loadClientesDirectory().then(setClientesList)
+      );
 
       // 3. Generar Ticket de Pedido
       setTicketParaImprimir({
@@ -165,6 +208,7 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
       setDescripcionPrenda('');
       setTallaOMedidas('');
       setTotal('');
+      setCostoEstimado('');
       setAbonoInicial('');
       setFechaEntrega('');
       setNotas('');
@@ -189,6 +233,11 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
 
     if (numAbono > selectedPedidoForAbono.saldo_pendiente) {
       alert(`El abono no puede ser mayor al saldo pendiente (${formatCurrency(selectedPedidoForAbono.saldo_pendiente)}).`);
+      return;
+    }
+
+    if (metodoPagoAbonoExtra === 'efectivo' && !sesionActiva) {
+      alert('Debes tener un turno de caja abierto en Turno Caja para recibir un abono en efectivo (o selecciona Transferencia).');
       return;
     }
 
@@ -261,6 +310,78 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
     }
   };
 
+  // Anular pedido (Admin o PIN Exprés)
+  const handleSolicitarAnulacion = (p: PedidoConfeccion) => {
+    setPedidoParaAnular(p);
+    setMotivoAnulacion('');
+    const abonado = Math.max(0, p.total - p.saldo_pendiente);
+    setMetodoDevolucionAnulacion(abonado > 0 ? 'efectivo' : 'ninguno');
+    setAuthorizedAdminName(null);
+    if (!isAdmin) {
+      setShowPinAnularModal(true);
+    }
+  };
+
+  const handleConfirmarAnulacion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pedidoParaAnular) return;
+    if (!motivoAnulacion.trim()) {
+      alert('Ingresa el motivo de la anulación del pedido.');
+      return;
+    }
+
+    const abonado = Math.max(0, pedidoParaAnular.total - pedidoParaAnular.saldo_pendiente);
+    if (abonado > 0 && metodoDevolucionAnulacion === 'efectivo' && !sesionActiva) {
+      alert(
+        `Debes tener un turno de caja abierto para devolver ${formatCurrency(abonado)} en efectivo (o elige Transferencia / Sin devolución).`
+      );
+      return;
+    }
+
+    setAnulandoPedido(true);
+    const adminActor = authorizedAdminName || currentUser?.nombre || 'Administrador';
+    try {
+      const updatePayload: any = {
+        estado: 'anulado',
+        motivo_anulacion: motivoAnulacion.trim(),
+        anulada_at: new Date().toISOString(),
+        anulada_por: adminActor,
+      };
+
+      let { error } = await supabase
+        .from('pedidos_confeccion')
+        .update(updatePayload)
+        .eq('id', pedidoParaAnular.id);
+
+      if (error && (error.message?.includes('motivo_anulacion') || error.code === 'PGRST204')) {
+        const retry = await supabase
+          .from('pedidos_confeccion')
+          .update({ estado: 'anulado' })
+          .eq('id', pedidoParaAnular.id);
+        error = retry.error;
+      }
+
+      if (error) throw error;
+
+      if (abonado > 0 && metodoDevolucionAnulacion === 'efectivo' && sesionActiva) {
+        await supabase.from('movimientos_caja').insert({
+          sesion_id: sesionActiva.id,
+          tipo: 'egreso',
+          concepto: `Devolución abono pedido anulado (${pedidoParaAnular.cliente_nombre}): ${motivoAnulacion.trim()}`,
+          monto: abonado,
+        });
+      }
+
+      setPedidoParaAnular(null);
+      setMotivoAnulacion('');
+      await loadPedidos();
+    } catch (err: any) {
+      alert('Error anulando pedido: ' + err.message);
+    } finally {
+      setAnulandoPedido(false);
+    }
+  };
+
   // Notificar por WhatsApp que el pedido está listo
   const notifyClienteListo = (p: PedidoConfeccion) => {
     if (!p.cliente_telefono) {
@@ -293,6 +414,8 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
         return <span className="bg-purple-100 text-purple-800 text-[11px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1"><CheckCircle2 className="w-3 h-3" /> Listo para Entrega</span>;
       case 'entregado':
         return <span className="bg-emerald-100 text-emerald-800 text-[11px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1"><CheckCircle2 className="w-3 h-3" /> Entregado</span>;
+      case 'anulado':
+        return <span className="bg-rose-100 text-rose-800 text-[11px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1"><Ban className="w-3 h-3" /> Anulado</span>;
       default:
         return null;
     }
@@ -333,6 +456,7 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
             { id: 'en_confeccion', label: 'En Confección' },
             { id: 'listo', label: 'Listos' },
             { id: 'entregado', label: 'Entregados' },
+            { id: 'anulado', label: 'Anulados' },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -419,6 +543,11 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
                   {p.notas && (
                     <p className="text-[11px] text-slate-500 italic mt-1">Nota: {p.notas}</p>
                   )}
+                  {p.estado === 'anulado' && p.motivo_anulacion && (
+                    <p className="text-[11px] text-rose-600 font-semibold mt-1">
+                      Motivo anulación: {p.motivo_anulacion}
+                    </p>
+                  )}
                 </div>
 
                 {/* Saldos y Dinero */}
@@ -427,6 +556,14 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
                     <span>Total del Pedido:</span>
                     <span className="font-semibold">{formatCurrency(p.total)}</span>
                   </div>
+                  {isAdmin && p.costo_estimado && Number(p.costo_estimado) > 0 ? (
+                    <div className="flex justify-between text-indigo-700 text-[11px]">
+                      <span>Costo est. / Utilidad:</span>
+                      <span className="font-bold">
+                        {formatCurrency(Number(p.costo_estimado))} / +{formatCurrency(p.total - Number(p.costo_estimado))}
+                      </span>
+                    </div>
+                  ) : null}
                   <div className="flex justify-between text-emerald-700">
                     <span>Abonado:</span>
                     <span className="font-bold">{formatCurrency(p.total - p.saldo_pendiente)}</span>
@@ -435,7 +572,11 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
                     <span className="font-bold text-slate-800">Saldo Pendiente:</span>
                     <span
                       className={`text-sm font-black ${
-                        p.saldo_pendiente > 0 ? 'text-rose-600' : 'text-emerald-600'
+                        p.estado === 'anulado'
+                          ? 'text-slate-400 line-through'
+                          : p.saldo_pendiente > 0
+                            ? 'text-rose-600'
+                            : 'text-emerald-600'
                       }`}
                     >
                       {formatCurrency(p.saldo_pendiente)}
@@ -445,62 +586,73 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
               </div>
 
               {/* Botones de Acción de la tarjeta */}
-              <div className="pt-2 border-t border-slate-100 space-y-2">
-                
-                {/* Botón para abonar si hay saldo pendiente */}
-                {p.saldo_pendiente > 0 && (
-                  <button
-                    onClick={() => {
-                      setSelectedPedidoForAbono(p);
-                      setMontoAbono(p.saldo_pendiente.toString());
-                    }}
-                    className="w-full py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition-colors flex items-center justify-center gap-1.5"
-                  >
-                    <DollarSign className="w-3.5 h-3.5" />
-                    <span>Registrar Abono / Liquidar</span>
-                  </button>
-                )}
+              {p.estado !== 'anulado' && (
+                <div className="pt-2 border-t border-slate-100 space-y-2">
+                  {/* Botón para abonar si hay saldo pendiente */}
+                  {p.saldo_pendiente > 0 && (
+                    <button
+                      onClick={() => {
+                        setSelectedPedidoForAbono(p);
+                        setMontoAbono(p.saldo_pendiente.toString());
+                      }}
+                      className="w-full py-2 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <DollarSign className="w-3.5 h-3.5" />
+                      <span>Registrar Abono / Liquidar</span>
+                    </button>
+                  )}
 
-                {/* Botón para notificar que está listo por WhatsApp */}
-                {p.estado === 'listo' && p.cliente_telefono && (
-                  <button
-                    onClick={() => notifyClienteListo(p)}
-                    className="w-full py-2 px-3 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold transition-colors flex items-center justify-center gap-1.5"
-                  >
-                    <MessageCircle className="w-3.5 h-3.5 text-purple-600" />
-                    <span>Avisar que está listo por WhatsApp</span>
-                  </button>
-                )}
+                  {/* Botón para notificar que está listo por WhatsApp */}
+                  {p.estado === 'listo' && p.cliente_telefono && (
+                    <button
+                      onClick={() => notifyClienteListo(p)}
+                      className="w-full py-2 px-3 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-bold transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 text-purple-600" />
+                      <span>Avisar que está listo por WhatsApp</span>
+                    </button>
+                  )}
 
-                {/* Transición de estados */}
-                <div className="flex gap-1.5">
-                  {p.estado === 'pendiente' && (
-                    <button
-                      onClick={() => handleCambiarEstado(p.id, 'en_confeccion')}
-                      className="flex-1 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold transition-colors"
-                    >
-                      Pasar a Confección ➔
-                    </button>
-                  )}
-                  {p.estado === 'en_confeccion' && (
-                    <button
-                      onClick={() => handleCambiarEstado(p.id, 'listo')}
-                      className="flex-1 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-bold transition-colors"
-                    >
-                      Marcar como Listo ✓
-                    </button>
-                  )}
-                  {p.estado === 'listo' && (
-                    <button
-                      onClick={() => handleCambiarEstado(p.id, 'entregado')}
-                      className="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors"
-                    >
-                      Marcar como Entregado
-                    </button>
-                  )}
+                  {/* Transición de estados + Anular */}
+                  <div className="flex gap-1.5">
+                    {p.estado === 'pendiente' && (
+                      <button
+                        onClick={() => handleCambiarEstado(p.id, 'en_confeccion')}
+                        className="flex-1 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold transition-colors"
+                      >
+                        Pasar a Confección ➔
+                      </button>
+                    )}
+                    {p.estado === 'en_confeccion' && (
+                      <button
+                        onClick={() => handleCambiarEstado(p.id, 'listo')}
+                        className="flex-1 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-bold transition-colors"
+                      >
+                        Marcar como Listo ✓
+                      </button>
+                    )}
+                    {p.estado === 'listo' && (
+                      <button
+                        onClick={() => handleCambiarEstado(p.id, 'entregado')}
+                        className="flex-1 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors"
+                      >
+                        Marcar como Entregado
+                      </button>
+                    )}
+                    {p.estado !== 'entregado' && (
+                      <button
+                        type="button"
+                        onClick={() => handleSolicitarAnulacion(p)}
+                        title="Anular encargo"
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition-colors flex items-center gap-1"
+                      >
+                        <Ban className="w-3 h-3" />
+                        <span>Anular</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
-
-              </div>
+              )}
 
             </div>
           ))}
@@ -527,33 +679,88 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
 
             <form onSubmit={handleCrearPedido} className="space-y-3.5">
               
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    Nombre del Cliente:
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Ej: Laura Gómez"
-                    value={clienteNombre}
-                    onChange={(e) => setClienteNombre(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-indigo-500"
-                  />
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-slate-500 uppercase flex items-center gap-1">
+                    <Users className="w-3.5 h-3.5" /> Datos del Cliente
+                  </span>
+                  {clientesList.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowClienteSuggestions((s) => !s)}
+                      className="text-[10px] font-bold text-indigo-600 hover:underline"
+                    >
+                      {showClienteSuggestions ? 'Ocultar clientes' : `Clientes frecuentes (${clientesList.length})`}
+                    </button>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    Teléfono / WhatsApp:
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    placeholder="Ej: 3101234567"
-                    value={clienteTelefono}
-                    onChange={(e) => setClienteTelefono(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-indigo-500"
-                  />
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                      Nombre del Cliente:
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Ej: Laura Gómez"
+                      value={clienteNombre}
+                      onFocus={() => {
+                        if (clientesList.length > 0) setShowClienteSuggestions(true);
+                      }}
+                      onChange={(e) => {
+                        setClienteNombre(e.target.value);
+                        if (clientesList.length > 0) setShowClienteSuggestions(true);
+                      }}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                      Teléfono / WhatsApp:
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      placeholder="Ej: 3101234567"
+                      value={clienteTelefono}
+                      onChange={(e) => setClienteTelefono(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
                 </div>
+
+                {showClienteSuggestions && clientesList.length > 0 && (() => {
+                  const q = `${clienteNombre} ${clienteTelefono}`.trim().toLowerCase();
+                  const matches = clientesList
+                    .filter(
+                      (c) =>
+                        !q ||
+                        c.nombre.toLowerCase().includes(q) ||
+                        (c.telefono && c.telefono.includes(q))
+                    )
+                    .slice(0, 5);
+                  if (matches.length === 0) return null;
+                  return (
+                    <div className="bg-white border border-slate-200 rounded-xl shadow-md divide-y divide-slate-100 max-h-32 overflow-y-auto">
+                      {matches.map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => {
+                            setClienteNombre(c.nombre);
+                            setClienteTelefono(c.telefono || '');
+                            setShowClienteSuggestions(false);
+                          }}
+                          className="w-full px-3 py-1.5 text-left hover:bg-indigo-50 flex items-center justify-between text-xs"
+                        >
+                          <span className="font-bold text-slate-800 truncate">{c.nombre}</span>
+                          <span className="text-[11px] text-slate-500 shrink-0 ml-2">{c.telefono || ''}</span>
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div>
@@ -603,7 +810,7 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 bg-indigo-50/60 p-3 rounded-2xl border border-indigo-100">
+              <div className={`grid grid-cols-1 ${isAdmin ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3 bg-indigo-50/60 p-3 rounded-2xl border border-indigo-100`}>
                 <div>
                   <label className="block text-[11px] font-bold text-indigo-900 uppercase mb-1">
                     Valor Total del Pedido ($):
@@ -629,7 +836,29 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
                     className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
+                {isAdmin && (
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                      Costo Est. (Solo Admin):
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Ej: 45000"
+                      value={costoEstimado}
+                      onChange={(e) => setCostoEstimado(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                )}
               </div>
+
+              {(parseFloat(abonoInicial) || 0) > 0 && metodoPagoAbono === 'efectivo' && !sesionActiva && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold flex items-center gap-2">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>Sin turno de caja abierto: abre tu caja o selecciona Transferencia para el abono.</span>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -749,6 +978,13 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
                 </select>
               </div>
 
+              {metodoPagoAbonoExtra === 'efectivo' && !sesionActiva && (
+                <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold flex items-center gap-2">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>Sin caja abierta: abre tu turno en Turno Caja o selecciona Transferencia.</span>
+                </div>
+              )}
+
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
@@ -769,6 +1005,91 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
           </div>
         </div>
       )}
+
+      {/* MODAL: ANULAR PEDIDO DE CONFECCIÓN */}
+      {pedidoParaAnular && (isAdmin || !showPinAnularModal) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+            <div className="flex items-center gap-3 text-rose-600">
+              <div className="w-10 h-10 rounded-2xl bg-rose-50 flex items-center justify-center">
+                <Ban className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Anular Pedido de Confección</h3>
+                <p className="text-xs text-slate-600">
+                  {pedidoParaAnular.cliente_nombre} · {pedidoParaAnular.descripcion_prenda}
+                </p>
+              </div>
+            </div>
+
+            {pedidoParaAnular.total - pedidoParaAnular.saldo_pendiente > 0 && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-xs text-amber-900 space-y-2">
+                <p className="font-bold">
+                  Este pedido tiene {formatCurrency(pedidoParaAnular.total - pedidoParaAnular.saldo_pendiente)} abonados.
+                </p>
+                <select
+                  value={metodoDevolucionAnulacion}
+                  onChange={(e) => setMetodoDevolucionAnulacion(e.target.value as any)}
+                  className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs font-bold text-slate-800"
+                >
+                  <option value="efectivo">Devolver abono en Efectivo (registra salida en caja actual)</option>
+                  <option value="transferencia">Devolver abono por Transferencia</option>
+                  <option value="ninguno">Sin devolución de dinero</option>
+                </select>
+              </div>
+            )}
+
+            <form onSubmit={handleConfirmarAnulacion} className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                  Motivo de anulación *:
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ej: Cliente desistió, medidas incorrectas..."
+                  value={motivoAnulacion}
+                  onChange={(e) => setMotivoAnulacion(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                />
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setPedidoParaAnular(null)}
+                  className="flex-1 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={anulandoPedido}
+                  className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold disabled:opacity-50"
+                >
+                  {anulandoPedido ? 'Anulando...' : 'Confirmar Anulación'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL PIN PARA ANULAR PEDIDO SI ES VENDEDOR */}
+      <PinLoginModal
+        isOpen={showPinAnularModal}
+        onClose={() => {
+          setShowPinAnularModal(false);
+          setPedidoParaAnular(null);
+        }}
+        requiredRole="admin"
+        title="Autorizar Anulación de Encargo"
+        description="Solicita el PIN de Administrador para anular este pedido de confección."
+        onSuccess={(authorizedUser) => {
+          setAuthorizedAdminName(authorizedUser?.nombre || 'Administrador');
+          setShowPinAnularModal(false);
+        }}
+      />
 
       {/* MODAL DE IMPRESIÓN DIGITALPOS / WHATSAPP */}
       {ticketParaImprimir && (

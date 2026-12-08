@@ -174,6 +174,16 @@ export interface MovimientoInventario {
   created_at: string;
 }
 
+export interface Cliente {
+  id: string;
+  nombre: string;
+  telefono?: string | null;
+  notas?: string | null;
+  total_compras?: number;
+  ultima_compra_at?: string | null;
+  created_at?: string;
+}
+
 export interface PedidoConfeccion {
   id: string;
   cliente_nombre: string;
@@ -182,10 +192,14 @@ export interface PedidoConfeccion {
   descripcion_prenda: string;
   talla_o_medidas: string;
   total: number;
+  costo_estimado?: number | null;
   saldo_pendiente: number;
   fecha_entrega_estimada?: string | null;
-  estado: 'pendiente' | 'en_confeccion' | 'listo' | 'entregado';
+  estado: 'pendiente' | 'en_confeccion' | 'listo' | 'entregado' | 'anulado';
   notas?: string | null;
+  motivo_anulacion?: string | null;
+  anulada_at?: string | null;
+  anulada_por?: string | null;
   created_at: string;
   colegios?: Colegio;
   abonos?: Abono[];

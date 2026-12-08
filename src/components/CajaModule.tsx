@@ -14,11 +14,13 @@ import {
   Printer,
   History,
   FileText,
-  Users
+  Users,
+  Download
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { SesionCaja, MovimientoCaja, Venta, Abono, ConfiguracionNegocio, AjusteVenta } from '@/lib/types';
 import { formatCurrency, formatDateTime, getDesglosePagoVenta } from '@/lib/formatters';
+import { exportToCsv } from '@/lib/exportCsv';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 
@@ -55,16 +57,90 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
   const [efectivoContadoInput, setEfectivoContadoInput] = useState('');
   const [observacionesCierre, setObservacionesCierre] = useState('');
 
-  // Historial de turnos
+  // Historial de turnos y monitor en vivo Admin
   const [historialSesiones, setHistorialSesiones] = useState<SesionCaja[]>([]);
   const [ticketParaImprimir, setTicketParaImprimir] = useState<TicketData | null>(null);
+  const [resumenCajasAbiertas, setResumenCajasAbiertas] = useState<
+    Record<
+      string,
+      {
+        ventasEfectivo: number;
+        ventasTransferencia: number;
+        abonosEfectivo: number;
+        ingresosExtra: number;
+        egresos: number;
+        efectivoEsperado: number;
+      }
+    >
+  >({});
+  const [cajaParaCerrarAdmin, setCajaParaCerrarAdmin] = useState<SesionCaja | null>(null);
+  const [contadoAdminInput, setContadoAdminInput] = useState('');
+  const [obsAdminCierre, setObsAdminCierre] = useState('');
 
   useEffect(() => {
     if (sesionActiva) {
       loadDatosSesion(sesionActiva.id);
     }
     loadHistorial();
-  }, [sesionActiva, currentUser?.id, isAdmin]);
+    if (isAdmin && cajasAbiertas.length > 0) {
+      loadResumenCajasAbiertas();
+    }
+  }, [sesionActiva, cajasAbiertas.length, currentUser?.id, isAdmin]);
+
+  const loadResumenCajasAbiertas = async () => {
+    if (!isAdmin || cajasAbiertas.length === 0) return;
+    const ids = cajasAbiertas.map((c) => c.id);
+    try {
+      const [venRes, aboRes, movRes, ajRes] = await Promise.all([
+        supabase.from('ventas').select('*').in('sesion_caja_id', ids),
+        supabase.from('abonos').select('*').in('sesion_caja_id', ids),
+        supabase.from('movimientos_caja').select('*').in('sesion_id', ids),
+        supabase.from('ajustes_venta').select('*').in('sesion_caja_id', ids),
+      ]);
+
+      const ventasAll = (venRes.data as Venta[]) || [];
+      const abonosAll = (aboRes.data as Abono[]) || [];
+      const movsAll = (movRes.data as MovimientoCaja[]) || [];
+      const ajustesAll = !ajRes.error && ajRes.data ? (ajRes.data as AjusteVenta[]) : [];
+
+      const map: Record<string, any> = {};
+      for (const caja of cajasAbiertas) {
+        const ven = ventasAll.filter((v) => v.sesion_caja_id === caja.id && v.estado !== 'anulada');
+        const abo = abonosAll.filter((a) => a.sesion_caja_id === caja.id);
+        const mov = movsAll.filter((m) => m.sesion_id === caja.id);
+        const aj = ajustesAll.filter((a) => a.sesion_caja_id === caja.id);
+
+        const ventasEfectivo = ven.reduce((s, v) => s + getDesglosePagoVenta(v).efectivo, 0);
+        const ventasTransferencia =
+          ven.reduce((s, v) => s + getDesglosePagoVenta(v).transferencia, 0) +
+          aj
+            .filter((x) => x.metodo_pago === 'transferencia')
+            .reduce((s, x) => s + (Number(x.diferencia_monto) || 0), 0);
+        const abonosEfectivo = abo
+          .filter((a) => a.metodo_pago === 'efectivo')
+          .reduce((s, a) => s + a.monto, 0);
+        const ingresosExtra = mov
+          .filter((m) => m.tipo === 'ingreso')
+          .reduce((s, m) => s + m.monto, 0);
+        const egresos = mov
+          .filter((m) => m.tipo === 'egreso')
+          .reduce((s, m) => s + m.monto, 0);
+
+        map[caja.id] = {
+          ventasEfectivo,
+          ventasTransferencia,
+          abonosEfectivo,
+          ingresosExtra,
+          egresos,
+          efectivoEsperado:
+            caja.monto_apertura + ventasEfectivo + abonosEfectivo + ingresosExtra - egresos,
+        };
+      }
+      setResumenCajasAbiertas(map);
+    } catch {
+      // Silencioso
+    }
+  };
 
   const loadDatosSesion = async (sesionId: string) => {
     setLoading(true);
@@ -232,6 +308,7 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
       setTicketParaImprimir({
         tipo: 'cierre_caja',
         fecha: new Date().toISOString(),
+        vendedorNombre: sesionActiva.usuario_nombre || currentUser?.nombre,
         montoApertura: sesionActiva.monto_apertura,
         totalVentasEfectivo: totalVentasEfectivo + totalIngresosExtra,
         totalAbonosEfectivo,
@@ -248,6 +325,61 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
       loadHistorial();
     } catch (err: any) {
       alert('Error al cerrar caja: ' + err.message);
+    }
+  };
+
+  // Cerrar caja de otro empleado (Solo Admin)
+  const handleConfirmarCierreAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !cajaParaCerrarAdmin) return;
+    const contado = parseFloat(contadoAdminInput);
+    if (isNaN(contado) || contado < 0) {
+      alert('Ingresa el valor de efectivo contado físicamente.');
+      return;
+    }
+
+    const resCaja = resumenCajasAbiertas[cajaParaCerrarAdmin.id];
+    const esperado = resCaja ? resCaja.efectivoEsperado : cajaParaCerrarAdmin.monto_apertura;
+    const diferencia = contado - esperado;
+    const notaAdmin = `Cierre administrativo por ${currentUser?.nombre || 'Admin'}${
+      obsAdminCierre.trim() ? `: ${obsAdminCierre.trim()}` : ''
+    }`;
+
+    try {
+      const { error } = await supabase
+        .from('sesiones_caja')
+        .update({
+          monto_cierre: contado,
+          monto_esperado: esperado,
+          diferencia,
+          observaciones: notaAdmin,
+          fecha_cierre: new Date().toISOString(),
+          estado: 'cerrada',
+        })
+        .eq('id', cajaParaCerrarAdmin.id);
+
+      if (error) throw error;
+
+      setTicketParaImprimir({
+        tipo: 'cierre_caja',
+        fecha: new Date().toISOString(),
+        vendedorNombre: cajaParaCerrarAdmin.usuario_nombre || 'Vendedor',
+        montoApertura: cajaParaCerrarAdmin.monto_apertura,
+        totalVentasEfectivo: (resCaja?.ventasEfectivo || 0) + (resCaja?.ingresosExtra || 0),
+        totalAbonosEfectivo: resCaja?.abonosEfectivo || 0,
+        totalEgresos: resCaja?.egresos || 0,
+        efectivoEsperado: esperado,
+        efectivoContado: contado,
+        diferencia,
+      });
+
+      setCajaParaCerrarAdmin(null);
+      setContadoAdminInput('');
+      setObsAdminCierre('');
+      onRefreshSesion();
+      loadHistorial();
+    } catch (err: any) {
+      alert('Error al cerrar caja del empleado: ' + err.message);
     }
   };
 
@@ -407,31 +539,72 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-            {cajasAbiertas.map((caja) => (
-              <div
-                key={caja.id}
-                className={`p-4 rounded-2xl border ${
-                  caja.usuario_id === currentUser?.id
-                    ? 'bg-blue-50/60 border-blue-200'
-                    : 'bg-slate-50 border-slate-200'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-xs font-bold text-slate-900">
-                    {caja.usuario_nombre || 'Caja Sin Nombre'}
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" /> Abierta
-                  </span>
+            {cajasAbiertas.map((caja) => {
+              const info = resumenCajasAbiertas[caja.id];
+              return (
+                <div
+                  key={caja.id}
+                  className={`p-4 rounded-2xl border space-y-2 ${
+                    caja.usuario_id === currentUser?.id
+                      ? 'bg-blue-50/60 border-blue-200'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-bold text-slate-900">
+                      {caja.usuario_nombre || 'Caja Sin Nombre'}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" /> Abierta
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Desde: {formatDateTime(caja.fecha_apertura)}
+                  </p>
+                  <div className="text-xs space-y-0.5 pt-1 border-t border-slate-200/70">
+                    <div className="flex justify-between text-slate-600">
+                      <span>Base apertura:</span>
+                      <span className="font-bold">{formatCurrency(caja.monto_apertura)}</span>
+                    </div>
+                    {info && (
+                      <>
+                        <div className="flex justify-between text-emerald-700">
+                          <span>Ventas efec. + abonos:</span>
+                          <span className="font-bold">
+                            {formatCurrency(info.ventasEfectivo + info.abonosEfectivo + info.ingresosExtra)}
+                          </span>
+                        </div>
+                        <div className="flex justify-between text-indigo-700">
+                          <span>Transferencias:</span>
+                          <span className="font-bold">{formatCurrency(info.ventasTransferencia)}</span>
+                        </div>
+                        <div className="flex justify-between text-slate-900 font-black pt-1 border-t border-slate-200">
+                          <span>Esperado en gaveta:</span>
+                          <span>{formatCurrency(info.efectivoEsperado)}</span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {caja.usuario_id !== currentUser?.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCajaParaCerrarAdmin(caja);
+                        setContadoAdminInput(
+                          String(info ? info.efectivoEsperado : caja.monto_apertura)
+                        );
+                        setObsAdminCierre('');
+                      }}
+                      className="w-full py-1.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold transition-colors flex items-center justify-center gap-1.5"
+                    >
+                      <Lock className="w-3 h-3 text-rose-400" />
+                      <span>Cerrar Turno (Admin)</span>
+                    </button>
+                  )}
                 </div>
-                <p className="text-[11px] text-slate-500">
-                  Desde: {formatDateTime(caja.fecha_apertura)}
-                </p>
-                <p className="text-sm font-black text-slate-900 mt-2">
-                  Base: {formatCurrency(caja.monto_apertura)}
-                </p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -439,10 +612,34 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
       {/* HISTORIAL DE CIERRES ANTERIORES */}
       {historialSesiones.length > 0 && (
         <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-4">
-          <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-            <History className="w-5 h-5 text-slate-500" />
-            <span>{isAdmin ? 'Historial Global de Turnos y Cierres' : 'Mi Historial de Cierres Anteriores'}</span>
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
+              <History className="w-5 h-5 text-slate-500" />
+              <span>{isAdmin ? 'Historial Global de Turnos y Cierres' : 'Mi Historial de Cierres Anteriores'}</span>
+            </h3>
+            <button
+              type="button"
+              onClick={() =>
+                exportToCsv(
+                  `cierres_caja_${new Date().toISOString().slice(0, 10)}`,
+                  ['Fecha Cierre', 'Responsable', 'Base', 'Esperado', 'Contado', 'Diferencia', 'Observaciones'],
+                  historialSesiones.map((s) => [
+                    formatDateTime(s.fecha_cierre || s.fecha_apertura),
+                    s.usuario_nombre || 'General',
+                    s.monto_apertura,
+                    s.monto_esperado || 0,
+                    s.monto_cierre || 0,
+                    s.diferencia || 0,
+                    s.observaciones || '',
+                  ])
+                )
+              }
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Exportar Excel (CSV)</span>
+            </button>
+          </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -675,6 +872,68 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
                   className="flex-1 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-md"
                 >
                   Confirmar y Cerrar Turno
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CIERRE ADMINISTRATIVO DE CAJA AJENA */}
+      {cajaParaCerrarAdmin && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+            <h3 className="text-base font-bold text-slate-900">
+              Cierre Administrativo: {cajaParaCerrarAdmin.usuario_nombre || 'Empleado'}
+            </h3>
+            <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 text-xs flex justify-between">
+              <span>Esperado en gaveta:</span>
+              <span className="font-black text-slate-900">
+                {formatCurrency(
+                  resumenCajasAbiertas[cajaParaCerrarAdmin.id]?.efectivoEsperado ??
+                    cajaParaCerrarAdmin.monto_apertura
+                )}
+              </span>
+            </div>
+
+            <form onSubmit={handleConfirmarCierreAdmin} className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1">
+                  Efectivo físico contado ($):
+                </label>
+                <input
+                  type="number"
+                  required
+                  value={contadoAdminInput}
+                  onChange={(e) => setContadoAdminInput(e.target.value)}
+                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-lg font-black text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-700 mb-1">
+                  Observaciones (opcional):
+                </label>
+                <input
+                  type="text"
+                  placeholder="Ej: Empleado olvidó cerrar turno"
+                  value={obsAdminCierre}
+                  onChange={(e) => setObsAdminCierre(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+                />
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCajaParaCerrarAdmin(null)}
+                  className="flex-1 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="flex-1 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold"
+                >
+                  Confirmar Cierre Admin
                 </button>
               </div>
             </form>

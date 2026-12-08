@@ -98,6 +98,7 @@ export async function POST(req: NextRequest) {
     }
 
     const password_hash = await bcrypt.hash(password, 10);
+    const pin_hash = await bcrypt.hash(pin || '0000', 10);
 
     const { data, error } = await supabase
       .from('usuarios')
@@ -108,7 +109,7 @@ export async function POST(req: NextRequest) {
         email,
         telefono,
         documento,
-        pin: pin || '0000',
+        pin: pin_hash,
         rol,
         activo: true,
       })
@@ -182,12 +183,12 @@ export async function PATCH(req: NextRequest) {
       updateFields.password_hash = await bcrypt.hash(password, 10);
     }
 
-    if (body.pin !== undefined) {
+    if (body.pin !== undefined && String(body.pin).trim().length > 0) {
       const pin = String(body.pin).trim();
       if (!/^\d{4}$/.test(pin)) {
         return NextResponse.json({ error: 'El PIN rápido debe tener 4 dígitos numéricos.' }, { status: 400 });
       }
-      updateFields.pin = pin;
+      updateFields.pin = await bcrypt.hash(pin, 10);
     }
 
     if (body.rol !== undefined) {

@@ -343,3 +343,22 @@ CREATE POLICY "Acceso total prendas_revision" ON prendas_revision FOR ALL USING 
 ALTER TABLE colegios ADD COLUMN IF NOT EXISTS color_tema TEXT DEFAULT 'default';
 ALTER TABLE productos ADD COLUMN IF NOT EXISTS orden_pos INT DEFAULT 0;
 
+-- 18. Directorio de Clientes Frecuentes y Mejoras en Confección (Costo y Anulación)
+ALTER TABLE pedidos_confeccion ADD COLUMN IF NOT EXISTS costo_estimado NUMERIC(12, 2) DEFAULT 0;
+ALTER TABLE pedidos_confeccion ADD COLUMN IF NOT EXISTS motivo_anulacion TEXT;
+ALTER TABLE pedidos_confeccion ADD COLUMN IF NOT EXISTS anulada_at TIMESTAMPTZ;
+ALTER TABLE pedidos_confeccion ADD COLUMN IF NOT EXISTS anulada_por TEXT;
+
+CREATE TABLE IF NOT EXISTS clientes (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    nombre TEXT NOT NULL,
+    telefono TEXT,
+    notas TEXT,
+    total_compras INT DEFAULT 0,
+    ultima_compra_at TIMESTAMPTZ DEFAULT now(),
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+ALTER TABLE clientes ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Acceso total clientes" ON clientes FOR ALL USING (true) WITH CHECK (true);
+
