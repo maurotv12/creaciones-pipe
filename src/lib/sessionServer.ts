@@ -1,6 +1,18 @@
 import crypto from 'crypto';
+import dns from 'dns';
+import net from 'net';
 import { createClient } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
+
+// Evita demoras/timeouts IPv6 Happy Eyeballs en Node.js 20/22 al conectar con Supabase en macOS
+try {
+  dns.setDefaultResultOrder('ipv4first');
+  if (typeof net.setDefaultAutoSelectFamily === 'function') {
+    net.setDefaultAutoSelectFamily(false);
+  }
+} catch {
+  // Ignorar si no aplica en el runtime
+}
 
 export const SESSION_COOKIE_NAME = 'pipe_session';
 export const SESSION_TIMEOUT_MS = 2 * 60 * 60 * 1000; // 2 horas de inactividad / sesión
