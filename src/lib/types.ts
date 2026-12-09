@@ -22,6 +22,7 @@ export interface Variante {
   stock: number;
   stock_minimo: number;
   sku?: string | null;
+  codigo_qr?: string | null;
 }
 
 export interface Producto {

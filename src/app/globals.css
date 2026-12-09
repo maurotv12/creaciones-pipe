@@ -74,4 +74,29 @@ body {
     width: 72mm !important;
     max-width: 72mm !important;
   }
+
+  /* Impresión de etiquetas QR en hoja Carta */
+  #qr-print-area, #qr-print-area * {
+    visibility: visible;
+  }
+
+  #qr-print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  .qr-letter-sheet {
+    page-break-after: always;
+    break-after: page;
+    width: 215.9mm !important;
+    min-height: 279.4mm !important;
+    padding: 8mm !important;
+    margin: 0 auto !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
 }

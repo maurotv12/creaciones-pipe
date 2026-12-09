@@ -14,6 +14,7 @@ import { CajaModule } from '@/components/CajaModule';
 import { ConfiguracionModule } from '@/components/ConfiguracionModule';
 import { AdminModule } from '@/components/AdminModule';
 import { VentasModule } from '@/components/VentasModule';
+import { QrGeneratorModule } from '@/components/QrGeneratorModule';
 
 function AppContent() {
   const { currentUser, isAdmin, authLoading } = useAuth();
@@ -117,9 +118,9 @@ function AppContent() {
     }
   }, [currentUser?.id, loadGlobalState]);
 
-  // Blindaje: Si el usuario activo no es admin y está en admin o ajustes, redirigir a pos
+  // Blindaje: Si el usuario activo no es admin y está en admin, qr o ajustes, redirigir a pos
   useEffect(() => {
-    if (!isAdmin && (currentTab === 'admin' || currentTab === 'configuracion')) {
+    if (!isAdmin && (currentTab === 'admin' || currentTab === 'configuracion' || currentTab === 'qr')) {
       setCurrentTab('pos');
     }
   }, [isAdmin, currentTab]);
@@ -261,6 +262,12 @@ function AppContent() {
               </button>
             </div>
           )
+        )}
+
+        {currentTab === 'qr' && (
+          isAdmin ? (
+            <QrGeneratorModule />
+          ) : null
         )}
 
         {currentTab === 'configuracion' && isAdmin && (

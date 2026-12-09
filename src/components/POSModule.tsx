@@ -23,7 +23,8 @@ import {
   GripVertical,
   PauseCircle,
   PlayCircle,
-  Users
+  Users,
+  QrCode
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Colegio, Producto, Variante, SesionCaja, ConfiguracionNegocio, Cliente } from '@/lib/types';
@@ -36,9 +37,11 @@ import {
 } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
 import { loadClientesDirectory, upsertClienteRecord } from '@/lib/clientesHelper';
+import { buscarVariantePorQr, normalizeScannedQr } from '@/lib/qrHelper';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 import { PinLoginModal } from './PinLoginModal';
+import { QrScannerModal } from './QrScannerModal';
 
 interface CartItem {
   varianteId: string;
@@ -82,6 +85,8 @@ export const POSModule: React.FC<POSModuleProps> = ({
     { id: string; createdAt: string; clienteNombre: string; cart: CartItem[] }[]
   >([]);
   const [showPinDescuentoModal, setShowPinDescuentoModal] = useState(false);
+  const [showQrScanner, setShowQrScanner] = useState(false);
+  const [qrScanFeedback, setQrScanFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
   // Modo organizar cards y color sutil por colegio
   const [editLayoutMode, setEditLayoutMode] = useState(false);
@@ -364,6 +369,58 @@ export const POSModule: React.FC<POSModuleProps> = ({
     }
   };
 
+  const handlePosQrScan = async (rawScanned: string) => {
+    const normalized = normalizeScannedQr(rawScanned);
+    if (!normalized) return;
+
+    // 1. Buscar primero en catálogo en memoria para respuesta instantánea
+    let foundProd: Producto | undefined;
+    let foundVar: Variante | undefined;
+
+    for (const p of productos) {
+      const matchVar = (p.variantes || []).find(
+        (v) => (v.codigo_qr && v.codigo_qr.toUpperCase() === normalized.toUpperCase()) || v.id === normalized
+      );
+      if (matchVar) {
+        foundProd = p;
+        foundVar = matchVar;
+        break;
+      }
+    }
+
+    // 2. Respaldo directo en Supabase por si el producto se creó recién
+    if (!foundProd || !foundVar) {
+      const dbRes = await buscarVariantePorQr(normalized);
+      if (dbRes) {
+        foundProd = dbRes.producto;
+        foundVar = dbRes.variante;
+      }
+    }
+
+    if (!foundProd || !foundVar) {
+      setQrScanFeedback({
+        ok: false,
+        message: `Código "${normalized}" no encontrado en prendas activas.`,
+      });
+      return;
+    }
+
+    const currentInCart = cart.find((c) => c.varianteId === foundVar!.id)?.cantidad || 0;
+    if (foundVar.stock <= 0 || currentInCart + 1 > foundVar.stock) {
+      setQrScanFeedback({
+        ok: false,
+        message: `Sin stock suficiente para ${foundProd.nombre} (Talla ${foundVar.talla}). Disponible: ${foundVar.stock}.`,
+      });
+      return;
+    }
+
+    addToCart(foundProd, foundVar);
+    setQrScanFeedback({
+      ok: true,
+      message: `+1 ${foundProd.nombre} · Talla ${foundVar.talla} (${foundProd.colegios?.nombre || 'General'})`,
+    });
+  };
+
   const addToCart = (producto: Producto, variante: Variante) => {
     if (variante.stock <= 0) return;
 
@@ -448,10 +505,15 @@ export const POSModule: React.FC<POSModuleProps> = ({
   // Filtrado de productos
   const filteredProductos = productos.filter((p) => {
     const matchesColegio = selectedColegio === 'todos' || p.colegio_id === selectedColegio;
+    const q = searchQuery.toLowerCase();
     const matchesSearch =
-      p.nombre.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.colegios?.nombre?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.variantes?.some((v) => v.talla.toLowerCase().includes(searchQuery.toLowerCase()));
+      p.nombre.toLowerCase().includes(q) ||
+      p.colegios?.nombre?.toLowerCase().includes(q) ||
+      p.variantes?.some(
+        (v) =>
+          v.talla.toLowerCase().includes(q) ||
+          (v.codigo_qr || '').toLowerCase().includes(q)
+      );
     return matchesColegio && matchesSearch;
   });
 
@@ -736,12 +798,26 @@ export const POSModule: React.FC<POSModuleProps> = ({
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Buscar prenda, polo, falda, talla..."
+                  placeholder="Buscar prenda, polo, falda, talla o código CP-..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
                 />
               </div>
+
+              {/* Botón Escanear QR */}
+              <button
+                type="button"
+                onClick={() => {
+                  setQrScanFeedback(null);
+                  setShowQrScanner(true);
+                }}
+                className="flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition-all whitespace-nowrap"
+                title="Escanear código QR con cámara web o celular para agregar al carrito"
+              >
+                <QrCode className="w-4 h-4" />
+                <span>Escanear QR</span>
+              </button>
 
               {/* Botón Activar Edición de Posición y Colores */}
               <button
@@ -1579,6 +1655,17 @@ export const POSModule: React.FC<POSModuleProps> = ({
           onClose={() => setTicketParaImprimir(null)}
         />
       )}
+
+      {/* MODAL ESCÁNER QR PARA CAJA POS */}
+      <QrScannerModal
+        isOpen={showQrScanner}
+        onClose={() => setShowQrScanner(false)}
+        onScan={handlePosQrScan}
+        continuous={true}
+        title="Escanear QR en Caja POS"
+        description="Escanea etiquetas para sumar prendas automáticamente al carrito."
+        lastFeedback={qrScanFeedback}
+      />
 
       {/* MODAL PIN EXPRÉS PARA AUTORIZAR DESCUENTO DE VENDEDOR */}
       <PinLoginModal

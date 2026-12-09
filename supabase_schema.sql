@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS variantes (
     stock INT NOT NULL DEFAULT 0,
     stock_minimo INT DEFAULT 3,
     sku TEXT,
+    codigo_qr TEXT UNIQUE,
     created_at TIMESTAMPTZ DEFAULT now()
 );
 
@@ -361,4 +362,8 @@ CREATE TABLE IF NOT EXISTS clientes (
 
 ALTER TABLE clientes ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Acceso total clientes" ON clientes FOR ALL USING (true) WITH CHECK (true);
+
+-- 19. Códigos QR cortos por Prenda y Talla (Opción A: CP-0001, CP-0002...)
+ALTER TABLE variantes ADD COLUMN IF NOT EXISTS codigo_qr TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_qr) WHERE codigo_qr IS NOT NULL;
 

@@ -17,6 +17,7 @@ import {
   PackageCheck,
   Wrench,
   XCircle,
+  QrCode,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -33,9 +34,11 @@ import {
   sortVariantes,
 } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
+import { buscarVariantePorQr, normalizeScannedQr } from '@/lib/qrHelper';
 import { useAuth } from '@/lib/authContext';
 import { PinLoginModal } from './PinLoginModal';
 import { TicketData } from './TicketImpresion';
+import { QrScannerModal } from './QrScannerModal';
 
 interface CambioDevolucionModalProps {
   venta: Venta;
@@ -92,6 +95,71 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
   const [motivo, setMotivo] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [showPinModal, setShowPinModal] = useState(false);
+  const [qrScanTarget, setQrScanTarget] = useState<'devolucion' | 'reemplazo' | null>(null);
+  const [qrFeedback, setQrFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+
+  const handleCambioQrScan = async (rawScanned: string) => {
+    const normalized = normalizeScannedQr(rawScanned);
+    if (!normalized) return;
+
+    let foundProd: Producto | undefined;
+    let foundVar: Variante | undefined;
+
+    for (const p of productos) {
+      const m = (p.variantes || []).find(
+        (v) => (v.codigo_qr && v.codigo_qr.toUpperCase() === normalized.toUpperCase()) || v.id === normalized
+      );
+      if (m) {
+        foundProd = p;
+        foundVar = m;
+        break;
+      }
+    }
+
+    if (!foundProd || !foundVar) {
+      const res = await buscarVariantePorQr(normalized, { includeInactive: true });
+      if (res) {
+        foundProd = res.producto;
+        foundVar = res.variante;
+      }
+    }
+
+    if (!foundProd || !foundVar) {
+      setQrFeedback({ ok: false, message: `Código "${normalized}" no encontrado en inventario.` });
+      return;
+    }
+
+    if (qrScanTarget === 'devolucion') {
+      const retMatch = returnItems.find(
+        (r) => r.varianteId === foundVar!.id && r.cantidad < r.cantidadDisponible
+      );
+      if (!retMatch) {
+        setQrFeedback({
+          ok: false,
+          message: `${foundProd.nombre} (T.${foundVar.talla}) no tiene unidades disponibles para devolver en esta factura.`,
+        });
+        return;
+      }
+      updateReturnQty(retMatch.detalleId, 1);
+      setQrFeedback({
+        ok: true,
+        message: `Devuelta +1 ${retMatch.nombreProducto} (T.${retMatch.talla})`,
+      });
+    } else if (qrScanTarget === 'reemplazo') {
+      if (foundVar.stock <= 0) {
+        setQrFeedback({
+          ok: false,
+          message: `Sin stock disponible para ${foundProd.nombre} (T.${foundVar.talla}).`,
+        });
+        return;
+      }
+      addReplacementVariante(foundProd, foundVar);
+      setQrFeedback({
+        ok: true,
+        message: `Agregada +1 ${foundProd.nombre} (T.${foundVar.talla}) para cambio`,
+      });
+    }
+  };
 
   // Días transcurridos desde la venta (plazo referencial interno de 30 días)
   const diasDesdeVenta = useMemo(() => {
@@ -748,13 +816,28 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
 
           {/* Paso 1: Prendas que devuelve el cliente */}
           <div className="border border-slate-200 rounded-2xl overflow-hidden">
-            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+            <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-black uppercase tracking-wider text-slate-700">
                 1. ¿Qué prenda(s) devuelve el cliente?
               </span>
-              <span className="text-xs font-bold text-slate-500">
-                Valor devuelto: {formatCurrency(valorDevuelto)}
-              </span>
+              <div className="flex items-center gap-2">
+                {totalUnidadesDisponibles > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQrFeedback(null);
+                      setQrScanTarget('devolucion');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Escanear QR</span>
+                  </button>
+                )}
+                <span className="text-xs font-bold text-slate-500">
+                  Valor devuelto: {formatCurrency(valorDevuelto)}
+                </span>
+              </div>
             </div>
 
             {totalUnidadesDisponibles === 0 ? (
@@ -882,16 +965,29 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
               </div>
 
               <div className="p-4 space-y-3">
-                {/* Buscador del catálogo */}
-                <div className="relative">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                  <input
-                    type="text"
-                    placeholder="Buscar prenda de reemplazo, colegio o talla..."
-                    value={searchProduct}
-                    onChange={(e) => setSearchProduct(e.target.value)}
-                    className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
+                {/* Buscador del catálogo + Escanear QR */}
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      placeholder="Buscar prenda de reemplazo, colegio o talla..."
+                      value={searchProduct}
+                      onChange={(e) => setSearchProduct(e.target.value)}
+                      className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQrFeedback(null);
+                      setQrScanTarget('reemplazo');
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0"
+                  >
+                    <QrCode className="w-4 h-4" />
+                    <span>Escanear QR Nueva</span>
+                  </button>
                 </div>
 
                 {/* Lista rápida de productos y sus tallas */}
@@ -1115,6 +1211,25 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Modal Escáner QR para Cambios / Devoluciones */}
+      <QrScannerModal
+        isOpen={qrScanTarget !== null}
+        onClose={() => setQrScanTarget(null)}
+        onScan={handleCambioQrScan}
+        continuous={true}
+        title={
+          qrScanTarget === 'devolucion'
+            ? 'Escanear Prenda Devuelta'
+            : 'Escanear Prenda Nueva de Cambio'
+        }
+        description={
+          qrScanTarget === 'devolucion'
+            ? 'Escanea la prenda que entrega el cliente para marcarla de la factura.'
+            : 'Escanea la prenda nueva que se llevará el cliente.'
+        }
+        lastFeedback={qrFeedback}
+      />
 
       {/* Modal PIN Express si quien opera es Vendedor */}
       <PinLoginModal

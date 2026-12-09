@@ -15,7 +15,8 @@ import {
   LogOut,
   KeyRound,
   X,
-  CheckCircle2
+  CheckCircle2,
+  QrCode
 } from 'lucide-react';
 import { SesionCaja, ConfiguracionNegocio } from '@/lib/types';
 import { formatCurrency } from '@/lib/formatters';
@@ -78,6 +79,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'inventario', label: 'Inventario', icon: Package, adminOnly: false },
     { id: 'confeccion', label: 'Confección', icon: Scissors, adminOnly: false },
     { id: 'caja', label: 'Turno Caja', icon: DollarSign, adminOnly: false },
+    { id: 'qr', label: 'Códigos QR', icon: QrCode, adminOnly: true },
     { id: 'admin', label: 'Administración', icon: ShieldCheck, adminOnly: true },
     { id: 'configuracion', label: 'Ajustes', icon: Settings, adminOnly: true },
   ];
@@ -199,7 +201,7 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Barra de Navegación Inferior Móvil */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 pb-safe print:hidden shadow-lg">
-        <div className={`grid h-16 ${isAdmin ? 'grid-cols-7' : 'grid-cols-5'}`}>
+        <div className={`grid h-16 ${isAdmin ? 'grid-cols-8' : 'grid-cols-5'}`}>
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentTab === item.id;

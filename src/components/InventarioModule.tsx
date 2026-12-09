@@ -24,15 +24,18 @@ import {
   Archive,
   ArchiveRestore,
   Layers,
-  Download
+  Download,
+  QrCode
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { Colegio, Categoria, Producto, Variante, MovimientoInventario, PrendaRevision } from '@/lib/types';
 import { formatCurrency, formatDateTime, sortVariantes, formatNumeroVenta } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
 import { exportToCsv } from '@/lib/exportCsv';
+import { ensureVariantesQrCodes, buscarVariantePorQr, normalizeScannedQr } from '@/lib/qrHelper';
 import { useAuth } from '@/lib/authContext';
 import { PinLoginModal } from './PinLoginModal';
+import { QrScannerModal } from './QrScannerModal';
 
 interface AsistenteCostoProps {
   tipoOrigen: 'confeccion_propia' | 'reventa';
@@ -188,6 +191,8 @@ export const InventarioModule: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [showQrScanner, setShowQrScanner] = useState(false);
+  const [highlightedVarianteId, setHighlightedVarianteId] = useState<string | null>(null);
 
   // Modal Ingreso Masivo de Lote por Prenda (Tabla de todas sus tallas)
   const [loteProducto, setLoteProducto] = useState<Producto | null>(null);
@@ -849,6 +854,7 @@ export const InventarioModule: React.FC = () => {
         if (varError) throw varError;
 
         if (insertedVars) {
+          ensureVariantesQrCodes(insertedVars as Variante[]).catch(() => {});
           for (const iv of insertedVars as Variante[]) {
             if (iv.stock > 0) {
               await registrarMovimientoInventario({
@@ -911,6 +917,10 @@ export const InventarioModule: React.FC = () => {
       }
 
       if (error) throw error;
+
+      if (newVar) {
+        ensureVariantesQrCodes([newVar as Variante]).catch(() => {});
+      }
 
       if (newVar && stockInicial > 0) {
         await registrarMovimientoInventario({
@@ -1101,13 +1111,57 @@ export const InventarioModule: React.FC = () => {
     exportToCsv(`inventario_${new Date().toISOString().slice(0, 10)}`, headers, rows);
   };
 
+  const handleInvQrScan = async (rawScanned: string) => {
+    const normalized = normalizeScannedQr(rawScanned);
+    if (!normalized) return;
+
+    let foundProd: Producto | undefined;
+    let foundVar: Variante | undefined;
+
+    for (const p of productos) {
+      const m = (p.variantes || []).find(
+        (v) => (v.codigo_qr && v.codigo_qr.toUpperCase() === normalized.toUpperCase()) || v.id === normalized
+      );
+      if (m) {
+        foundProd = p;
+        foundVar = m;
+        break;
+      }
+    }
+
+    if (!foundProd || !foundVar) {
+      const res = await buscarVariantePorQr(normalized, { includeInactive: true });
+      if (res) {
+        foundProd = res.producto;
+        foundVar = res.variante;
+      }
+    }
+
+    if (!foundProd || !foundVar) {
+      alert(`No se encontró ninguna prenda con el código "${normalized}".`);
+      return;
+    }
+
+    if (!foundProd.activo) {
+      setShowArchived(true);
+    }
+    setSelectedColegio('todos');
+    setSearchQuery(foundVar.codigo_qr || foundProd.nombre);
+    setHighlightedVarianteId(foundVar.id);
+  };
+
   const filteredProductos = productos.filter((p) => {
     const matchesActive = showArchived ? true : p.activo;
     const matchesColegio = selectedColegio === 'todos' || p.colegio_id === selectedColegio;
+    const q = searchQuery.toLowerCase();
     const matchesSearch =
-      p.nombre.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.colegios?.nombre?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      p.variantes?.some((v) => v.talla.toLowerCase().includes(searchQuery.toLowerCase()));
+      p.nombre.toLowerCase().includes(q) ||
+      p.colegios?.nombre?.toLowerCase().includes(q) ||
+      p.variantes?.some(
+        (v) =>
+          v.talla.toLowerCase().includes(q) ||
+          (v.codigo_qr || '').toLowerCase().includes(q)
+      );
     return matchesActive && matchesColegio && matchesSearch;
   });
 
@@ -1243,12 +1297,24 @@ export const InventarioModule: React.FC = () => {
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              placeholder="Buscar por prenda, colegio o talla..."
+              placeholder="Buscar por prenda, colegio, talla o código CP-..."
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setHighlightedVarianteId(null);
+              }}
               className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white"
             />
           </div>
+          <button
+            type="button"
+            onClick={() => setShowQrScanner(true)}
+            className="flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold whitespace-nowrap shadow-sm"
+            title="Escanear etiqueta QR con cámara para localizar la prenda en inventario"
+          >
+            <QrCode className="w-4 h-4" />
+            <span>Escanear QR</span>
+          </button>
           {isAdmin && (
             <label className="inline-flex items-center gap-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-600 cursor-pointer whitespace-nowrap">
               <input
@@ -1400,9 +1466,21 @@ export const InventarioModule: React.FC = () => {
                         const margenPct = v.precio > 0 ? Math.round((margenPesos / v.precio) * 100) : 0;
 
                         return (
-                          <tr key={v.id} className="hover:bg-white transition-colors">
+                          <tr
+                            key={v.id}
+                            className={`transition-colors ${
+                              highlightedVarianteId === v.id
+                                ? 'bg-indigo-50 ring-2 ring-inset ring-indigo-500'
+                                : 'hover:bg-white'
+                            }`}
+                          >
                             <td className="py-2 px-3 font-bold text-slate-800 whitespace-nowrap">
-                              {v.talla}
+                              <div>{v.talla}</div>
+                              {v.codigo_qr && (
+                                <span className="inline-block text-[10px] font-mono font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.2 rounded mt-0.5">
+                                  {v.codigo_qr}
+                                </span>
+                              )}
                             </td>
                             <td className="py-2 px-3">
                               <span className="font-semibold text-slate-900 block">
@@ -2710,6 +2788,16 @@ export const InventarioModule: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* MODAL ESCÁNER QR PARA INVENTARIO */}
+      <QrScannerModal
+        isOpen={showQrScanner}
+        onClose={() => setShowQrScanner(false)}
+        onScan={handleInvQrScan}
+        continuous={false}
+        title="Buscar Prenda en Inventario por QR"
+        description="Escanea la etiqueta para localizar la prenda y su talla exacta."
+      />
 
       {/* MODAL PIN PARA AUTORIZACIÓN EXPRÉS DE ADMINISTRADOR */}
       <PinLoginModal
