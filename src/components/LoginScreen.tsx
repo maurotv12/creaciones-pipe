@@ -10,6 +10,7 @@ export const LoginScreen: React.FC = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [rememberDevice, setRememberDevice] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -24,7 +25,7 @@ export const LoginScreen: React.FC = () => {
     setErrorMsg('');
     clearSessionNotice();
 
-    const res = await login(username, password);
+    const res = await login(username, password, rememberDevice);
     if (!res.success) {
       setErrorMsg(res.message || 'Usuario o contraseña incorrectos.');
       setSubmitting(false);
@@ -124,6 +125,25 @@ export const LoginScreen: React.FC = () => {
             </div>
           </div>
 
+          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3">
+            <label className="flex items-start gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={rememberDevice}
+                onChange={(e) => setRememberDevice(e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span className="text-xs text-slate-700 leading-snug">
+                <strong className="block text-slate-900">
+                  Mantener sesión iniciada en este dispositivo (7 días)
+                </strong>
+                <span className="text-[11px] text-slate-500">
+                  Úsalo solo en tu celular o computador personal. Se cerrará automáticamente después de 7 días sin uso o al presionar Salir.
+                </span>
+              </span>
+            </label>
+          </div>
+
           <button
             type="submit"
             disabled={submitting}
@@ -138,7 +158,7 @@ export const LoginScreen: React.FC = () => {
               Acceso exclusivo para personal de <strong>Creaciones Pipe</strong>.
             </p>
             <p className="text-[10px] text-slate-400">
-              Por seguridad, la sesión se cierra tras 2 horas sin actividad o al cerrar el navegador.
+              Sin la casilla marcada, la sesión se cierra tras 8 horas sin actividad o al cerrar el navegador.
             </p>
           </div>
         </form>

@@ -3,9 +3,9 @@ import {
   clearSessionCookie,
   createSessionToken,
   getServerSupabase,
+  getSessionTtlMs,
   SAFE_USER_COLUMNS,
   SESSION_COOKIE_NAME,
-  SESSION_TIMEOUT_MS,
   setSessionCookie,
   verifySessionToken,
 } from '@/lib/sessionServer';
@@ -34,12 +34,13 @@ async function handleSessionCheck(req: NextRequest, extendActivity: boolean) {
       return res;
     }
 
-    const newExp = extendActivity ? Date.now() + SESSION_TIMEOUT_MS : payload.exp;
-    const res = NextResponse.json({ user, expiresAt: newExp });
+    const remember = Boolean(payload.remember);
+    const newExp = extendActivity ? Date.now() + getSessionTtlMs(remember) : payload.exp;
+    const res = NextResponse.json({ user, remember, expiresAt: newExp });
 
     if (extendActivity) {
-      const refreshedToken = createSessionToken(user.id, user.rol);
-      setSessionCookie(res, req, refreshedToken);
+      const refreshedToken = createSessionToken(user.id, user.rol, remember);
+      setSessionCookie(res, req, refreshedToken, remember);
     }
 
     return res;

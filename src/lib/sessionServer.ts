@@ -15,11 +15,13 @@ try {
 }
 
 export const SESSION_COOKIE_NAME = 'pipe_session';
-export const SESSION_TIMEOUT_MS = 2 * 60 * 60 * 1000; // 2 horas de inactividad / sesión
+export const SESSION_TIMEOUT_MS = 8 * 60 * 60 * 1000; // 8 horas de inactividad por defecto
+export const REMEMBER_DEVICE_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000; // 7 días si recuerda dispositivo
 
 export interface SessionPayload {
   userId: string;
   rol: 'admin' | 'vendedor';
+  remember?: boolean;
   iat: number;
   exp: number;
 }
@@ -33,13 +35,23 @@ function getSecretKey(): Buffer {
   return crypto.createHash('sha256').update(raw).digest();
 }
 
-export function createSessionToken(userId: string, rol: 'admin' | 'vendedor'): string {
+export function getSessionTtlMs(remember?: boolean): number {
+  return remember ? REMEMBER_DEVICE_TIMEOUT_MS : SESSION_TIMEOUT_MS;
+}
+
+export function createSessionToken(
+  userId: string,
+  rol: 'admin' | 'vendedor',
+  remember = false
+): string {
   const now = Date.now();
+  const ttl = getSessionTtlMs(remember);
   const payload: SessionPayload = {
     userId,
     rol,
+    remember: Boolean(remember),
     iat: now,
-    exp: now + SESSION_TIMEOUT_MS,
+    exp: now + ttl,
   };
   const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto.createHmac('sha256', getSecretKey()).update(encoded).digest('base64url');
@@ -77,10 +89,16 @@ export function isHttpsRequest(req: NextRequest): boolean {
 }
 
 /**
- * Emite cookie de sesión del navegador (SIN maxAge/expires para que dure entre pestañas
- * pero se destruya al cerrar completamente el navegador, sumado al límite de 2h en el token).
+ * Emite cookie de sesión HttpOnly:
+ * - remember = false: cookie de sesión del navegador (sin maxAge, se destruye al cerrar navegador completo + 8h inactividad).
+ * - remember = true: cookie persistente por 7 días en el dispositivo (sobrevive cierre de navegador o apagado).
  */
-export function setSessionCookie(res: NextResponse, req: NextRequest, token: string): void {
+export function setSessionCookie(
+  res: NextResponse,
+  req: NextRequest,
+  token: string,
+  remember = false
+): void {
   res.cookies.set({
     name: SESSION_COOKIE_NAME,
     value: token,
@@ -88,6 +106,7 @@ export function setSessionCookie(res: NextResponse, req: NextRequest, token: str
     sameSite: 'lax',
     path: '/',
     secure: isHttpsRequest(req),
+    ...(remember ? { maxAge: Math.floor(REMEMBER_DEVICE_TIMEOUT_MS / 1000) } : {}),
   });
 }
 

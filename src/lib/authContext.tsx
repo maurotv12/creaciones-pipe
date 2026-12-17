@@ -3,8 +3,10 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import { Usuario } from './types';
 
-const INACTIVITY_LIMIT_MS = 2 * 60 * 60 * 1000; // 2 horas
+const INACTIVITY_LIMIT_8H_MS = 8 * 60 * 60 * 1000; // 8 horas por defecto
+const REMEMBER_LIMIT_7D_MS = 7 * 24 * 60 * 60 * 1000; // 7 días si recuerda dispositivo
 const HEARTBEAT_INTERVAL_MS = 5 * 60 * 1000; // Renovar cookie cada 5 min si hay actividad
+const LAST_ACTIVITY_STORAGE_KEY = 'creacionespipe_last_activity';
 
 interface AuthContextType {
   currentUser: Usuario | null;
@@ -12,7 +14,11 @@ interface AuthContextType {
   authLoading: boolean;
   sessionNotice: string | null;
   clearSessionNotice: () => void;
-  login: (username: string, password: string) => Promise<{ success: boolean; message?: string }>;
+  login: (
+    username: string,
+    password: string,
+    remember?: boolean
+  ) => Promise<{ success: boolean; message?: string }>;
   logout: (reason?: string) => Promise<void>;
   verifyExpressPin: (
     pin: string,
@@ -32,7 +38,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
   const lastActivityRef = useRef<number>(Date.now());
+  const lastStorageSyncRef = useRef<number>(0);
   const lastHeartbeatRef = useRef<number>(Date.now());
+  const rememberDeviceRef = useRef<boolean>(false);
+
+  const getSharedLastActivity = useCallback((): number => {
+    let stored = 0;
+    try {
+      if (typeof window !== 'undefined') {
+        stored = Number(window.localStorage.getItem(LAST_ACTIVITY_STORAGE_KEY) || 0) || 0;
+      }
+    } catch {
+      stored = 0;
+    }
+    return Math.max(lastActivityRef.current, stored);
+  }, []);
+
+  const touchSharedActivity = useCallback((now = Date.now(), forceWrite = false) => {
+    lastActivityRef.current = now;
+    if (forceWrite || now - lastStorageSyncRef.current >= 5000) {
+      lastStorageSyncRef.current = now;
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(now));
+        }
+      } catch {
+        // Ignorar
+      }
+    }
+  }, []);
 
   const reloadUsuarios = useCallback(async () => {
     try {
@@ -54,6 +88,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // Ignorar si no hay red; limpiar estado local igualmente
     }
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.removeItem(LAST_ACTIVITY_STORAGE_KEY);
+      }
+    } catch {
+      // Ignorar
+    }
+    rememberDeviceRef.current = false;
     setCurrentUser(null);
     setUsuarios([]);
     if (reason) {
@@ -64,14 +106,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Restaurar sesión activa desde cookie HttpOnly al iniciar
   useEffect(() => {
     let active = true;
-    const safetyTimer = setTimeout(() => {
-      if (active) setAuthLoading(false);
-    }, 3500);
 
     const initSession = async () => {
       try {
         const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        const timeoutId = setTimeout(() => controller.abort(), 10000);
 
         const res = await fetch('/api/auth/session', {
           cache: 'no-store',
@@ -82,18 +121,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!active) return;
         const json = await res.json();
 
-        if (json.user) {
+        if (res.ok && json.user) {
+          rememberDeviceRef.current = Boolean(json.remember);
           setCurrentUser(json.user as Usuario);
-          lastActivityRef.current = Date.now();
-          lastHeartbeatRef.current = Date.now();
+          const now = Date.now();
+          touchSharedActivity(now, true);
+          lastHeartbeatRef.current = now;
           await reloadUsuarios();
-        } else {
+        } else if (res.ok && !json.error) {
+          rememberDeviceRef.current = false;
           setCurrentUser(null);
           if (json.expired) {
-            setSessionNotice('Tu sesión expiró automáticamente tras 2 horas de inactividad. Ingresa nuevamente.');
+            setSessionNotice(
+              'Tu sesión expiró por inactividad (8 horas por defecto o 7 días en dispositivo recordado). Ingresa nuevamente.'
+            );
           }
         }
       } catch {
+        // Si hubo error temporal de red, no borrar cookie; el usuario podrá reintentar
         if (active) setCurrentUser(null);
       } finally {
         if (active) setAuthLoading(false);
@@ -103,50 +148,60 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     initSession();
     return () => {
       active = false;
-      clearTimeout(safetyTimer);
     };
-  }, [reloadUsuarios]);
+  }, [reloadUsuarios, touchSharedActivity]);
 
-  // Control de inactividad de 2 horas y heartbeat de actividad
+  // Control de inactividad (8 horas por defecto / 7 días si recordó el dispositivo)
   useEffect(() => {
     if (!currentUser) return;
 
+    const getLimitMs = () =>
+      rememberDeviceRef.current ? REMEMBER_LIMIT_7D_MS : INACTIVITY_LIMIT_8H_MS;
+
+    const getExpiredMsg = () =>
+      rememberDeviceRef.current
+        ? 'Tu sesión de 7 días en este dispositivo expiró. Ingresa nuevamente.'
+        : 'Tu sesión se cerró automáticamente tras 8 horas de inactividad.';
+
     const registerActivity = () => {
       const now = Date.now();
-      lastActivityRef.current = now;
+      touchSharedActivity(now);
 
       if (now - lastHeartbeatRef.current >= HEARTBEAT_INTERVAL_MS) {
         lastHeartbeatRef.current = now;
         fetch('/api/auth/session', { method: 'POST' })
-          .then((r) => r.json())
-          .then((data) => {
-            if (!data.user && data.expired) {
-              logout('Tu sesión se cerró automáticamente tras 2 horas de inactividad.');
+          .then(async (r) => ({ ok: r.ok, data: await r.json() }))
+          .then(({ ok, data }) => {
+            if (ok && !data.error && !data.user && data.expired) {
+              logout(getExpiredMsg());
+            } else if (ok && data.user) {
+              rememberDeviceRef.current = Boolean(data.remember);
             }
           })
           .catch(() => {});
       }
     };
 
-    const events = ['mousedown', 'keydown', 'touchstart', 'scroll'];
+    const events = ['mousedown', 'keydown', 'touchstart', 'scroll', 'pointerdown'];
     events.forEach((ev) => window.addEventListener(ev, registerActivity, { passive: true }));
 
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
         const now = Date.now();
-        if (now - lastActivityRef.current >= INACTIVITY_LIMIT_MS) {
-          logout('Tu sesión se cerró automáticamente tras 2 horas sin actividad.');
+        const sharedLast = getSharedLastActivity();
+        if (now - sharedLast >= getLimitMs()) {
+          logout(getExpiredMsg());
         } else {
-          // Verificar que la cookie siga vigente en el servidor
+          // Verificar que la cookie siga vigente en el servidor (ignorando fallos 503 temporales)
           fetch('/api/auth/session', { cache: 'no-store' })
-            .then((r) => r.json())
-            .then((data) => {
+            .then(async (r) => ({ ok: r.ok, data: await r.json() }))
+            .then(({ ok, data }) => {
+              if (!ok || data.error) return;
               if (!data.user) {
-                logout(
-                  data.expired
-                    ? 'Tu sesión expiró automáticamente tras 2 horas de inactividad.'
-                    : undefined
-                );
+                logout(data.expired ? getExpiredMsg() : undefined);
+              } else {
+                rememberDeviceRef.current = Boolean(data.remember);
+                touchSharedActivity(Date.now(), true);
               }
             })
             .catch(() => {});
@@ -155,10 +210,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
-    // Chequeo periódico cada 60 segundos por si la pestaña queda abierta sin uso
     const idleInterval = setInterval(() => {
-      if (Date.now() - lastActivityRef.current >= INACTIVITY_LIMIT_MS) {
-        logout('Tu sesión se cerró automáticamente tras 2 horas de inactividad.');
+      if (Date.now() - getSharedLastActivity() >= getLimitMs()) {
+        logout(getExpiredMsg());
       }
     }, 60 * 1000);
 
@@ -167,17 +221,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       document.removeEventListener('visibilitychange', handleVisibility);
       clearInterval(idleInterval);
     };
-  }, [currentUser, logout]);
+  }, [currentUser, logout, getSharedLastActivity, touchSharedActivity]);
 
   const login = async (
     username: string,
-    password: string
+    password: string,
+    remember = false
   ): Promise<{ success: boolean; message?: string }> => {
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({ username, password, remember }),
       });
 
       const json = await res.json();
@@ -189,9 +244,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       setSessionNotice(null);
+      rememberDeviceRef.current = Boolean(json.remember ?? remember);
       setCurrentUser(json.user as Usuario);
-      lastActivityRef.current = Date.now();
-      lastHeartbeatRef.current = Date.now();
+      const now = Date.now();
+      touchSharedActivity(now, true);
+      lastHeartbeatRef.current = now;
       await reloadUsuarios();
       return { success: true };
     } catch {

@@ -3,8 +3,8 @@ import bcrypt from 'bcryptjs';
 import {
   createSessionToken,
   getServerSupabase,
+  getSessionTtlMs,
   setSessionCookie,
-  SESSION_TIMEOUT_MS,
 } from '@/lib/sessionServer';
 
 export async function POST(req: NextRequest) {
@@ -12,6 +12,7 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const identifier = String(body.username || '').trim().toLowerCase();
     const password = String(body.password || '');
+    const remember = Boolean(body.remember);
 
     if (!identifier || !password) {
       return NextResponse.json(
@@ -85,13 +86,14 @@ export async function POST(req: NextRequest) {
     }
 
     const { password_hash: _omit, ...safeUser } = user;
-    const token = createSessionToken(user.id, user.rol);
+    const token = createSessionToken(user.id, user.rol, remember);
 
     const res = NextResponse.json({
       user: safeUser,
-      expiresAt: Date.now() + SESSION_TIMEOUT_MS,
+      remember,
+      expiresAt: Date.now() + getSessionTtlMs(remember),
     });
-    setSessionCookie(res, req, token);
+    setSessionCookie(res, req, token, remember);
     return res;
   } catch (err: any) {
     console.error('Login error:', err);
