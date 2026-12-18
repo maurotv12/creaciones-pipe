@@ -238,3 +238,73 @@ export interface Usuario {
   created_at?: string;
 }
 
+export type CategoriaInsumo = 'tela' | 'accesorio' | 'bordado_estampado' | 'empaque' | 'otro';
+
+export interface Insumo {
+  id: string;
+  nombre: string;
+  categoria: CategoriaInsumo;
+  unidad_compra: string;
+  unidad_consumo: string;
+  factor_conversion: number;
+  precio_compra: number;
+  costo_por_unidad_consumo: number;
+  proveedor?: string | null;
+  notas?: string | null;
+  activo: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface FichaTecnicaItem {
+  id: string;
+  ficha_id: string;
+  insumo_id?: string | null;
+  nombre_insumo: string;
+  unidad_consumo: string;
+  cantidad: number;
+  costo_unitario_consumo: number;
+  subtotal: number;
+  created_at?: string;
+}
+
+export interface FichaTecnica {
+  id: string;
+  variante_id: string;
+  producto_id: string;
+  mano_obra_modo: 'destajo' | 'tiempo';
+  mano_obra_valor: number;
+  minutos_confeccion: number;
+  tarifa_hora_mod: number;
+  insumos_menores_modo: 'fijo' | 'porcentaje';
+  insumos_menores_valor: number;
+  subtotal_materiales_directos: number;
+  costo_insumos_menores: number;
+  costo_mano_obra: number;
+  costo_variable_total: number;
+  margen_objetivo_pct?: number | null;
+  notas?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  items?: FichaTecnicaItem[];
+  ficha_tecnica_items?: FichaTecnicaItem[];
+}
+
+export type CategoriaGastoFijo = 'arriendo' | 'servicios' | 'mantenimiento' | 'transporte' | 'otro';
+export type FrecuenciaGastoFijo = 'mensual' | 'bimestral' | 'anual';
+
+export interface GastoFijo {
+  id: string;
+  concepto: string;
+  categoria: CategoriaGastoFijo;
+  monto_total_hogar: number;
+  porcentaje_taller: number;
+  monto_asignado_taller: number;
+  frecuencia: FrecuenciaGastoFijo;
+  monto_mensual_equivalente: number;
+  notas?: string | null;
+  activo: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+

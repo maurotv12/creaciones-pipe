@@ -367,3 +367,81 @@ CREATE POLICY "Acceso total clientes" ON clientes FOR ALL USING (true) WITH CHEC
 ALTER TABLE variantes ADD COLUMN IF NOT EXISTS codigo_qr TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_qr) WHERE codigo_qr IS NOT NULL;
 
+-- 20. Sistema Robusto de Costeo Variable (Insumos, Fichas Técnicas BOM) y Gastos Fijos Prorrateados
+CREATE TABLE IF NOT EXISTS insumos (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    nombre TEXT NOT NULL,
+    categoria TEXT NOT NULL DEFAULT 'tela', -- 'tela', 'accesorio', 'bordado_estampado', 'empaque', 'otro'
+    unidad_compra TEXT NOT NULL DEFAULT 'rollo', -- 'rollo', 'metro', 'docena', 'paquete', 'unidad', 'cono'
+    unidad_consumo TEXT NOT NULL DEFAULT 'metro', -- 'metro', 'centimetro', 'unidad'
+    factor_conversion NUMERIC(12, 4) NOT NULL DEFAULT 1 CHECK (factor_conversion > 0),
+    precio_compra NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (precio_compra >= 0),
+    costo_por_unidad_consumo NUMERIC(12, 4) NOT NULL DEFAULT 0,
+    proveedor TEXT,
+    notas TEXT,
+    activo BOOLEAN NOT NULL DEFAULT true,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS fichas_tecnicas (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    variante_id UUID NOT NULL UNIQUE REFERENCES variantes(id) ON DELETE CASCADE,
+    producto_id UUID NOT NULL REFERENCES productos(id) ON DELETE CASCADE,
+    mano_obra_modo TEXT NOT NULL DEFAULT 'destajo', -- 'destajo' o 'tiempo'
+    mano_obra_valor NUMERIC(12, 2) NOT NULL DEFAULT 0, -- valor directo por prenda si es destajo
+    minutos_confeccion NUMERIC(10, 2) NOT NULL DEFAULT 0,
+    tarifa_hora_mod NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    insumos_menores_modo TEXT NOT NULL DEFAULT 'fijo', -- 'fijo' o 'porcentaje'
+    insumos_menores_valor NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    subtotal_materiales_directos NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    costo_insumos_menores NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    costo_mano_obra NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    costo_variable_total NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    margen_objetivo_pct NUMERIC(6, 2) DEFAULT 40,
+    notas TEXT,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS ficha_tecnica_items (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    ficha_id UUID NOT NULL REFERENCES fichas_tecnicas(id) ON DELETE CASCADE,
+    insumo_id UUID REFERENCES insumos(id) ON DELETE SET NULL,
+    nombre_insumo TEXT NOT NULL,
+    unidad_consumo TEXT NOT NULL DEFAULT 'unidad',
+    cantidad NUMERIC(12, 4) NOT NULL DEFAULT 0 CHECK (cantidad >= 0),
+    costo_unitario_consumo NUMERIC(12, 4) NOT NULL DEFAULT 0,
+    subtotal NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS gastos_fijos (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    concepto TEXT NOT NULL,
+    categoria TEXT NOT NULL DEFAULT 'servicios', -- 'arriendo', 'servicios', 'mantenimiento', 'transporte', 'otro'
+    monto_total_hogar NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (monto_total_hogar >= 0),
+    porcentaje_taller NUMERIC(5, 2) NOT NULL DEFAULT 100 CHECK (porcentaje_taller >= 0 AND porcentaje_taller <= 100),
+    monto_asignado_taller NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    frecuencia TEXT NOT NULL DEFAULT 'mensual', -- 'mensual', 'bimestral', 'anual'
+    monto_mensual_equivalente NUMERIC(12, 2) NOT NULL DEFAULT 0,
+    notas TEXT,
+    activo BOOLEAN NOT NULL DEFAULT true,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_fichas_tecnicas_producto_id ON fichas_tecnicas (producto_id);
+CREATE INDEX IF NOT EXISTS idx_ficha_tecnica_items_ficha_id ON ficha_tecnica_items (ficha_id);
+CREATE INDEX IF NOT EXISTS idx_ficha_tecnica_items_insumo_id ON ficha_tecnica_items (insumo_id);
+
+ALTER TABLE insumos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fichas_tecnicas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ficha_tecnica_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE gastos_fijos ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Acceso total insumos" ON insumos FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total fichas_tecnicas" ON fichas_tecnicas FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total ficha_tecnica_items" ON ficha_tecnica_items FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Acceso total gastos_fijos" ON gastos_fijos FOR ALL USING (true) WITH CHECK (true);
+

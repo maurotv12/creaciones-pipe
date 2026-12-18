@@ -28,11 +28,12 @@ import {
   QrCode
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { Colegio, Categoria, Producto, Variante, MovimientoInventario, PrendaRevision } from '@/lib/types';
+import { Colegio, Categoria, Producto, Variante, MovimientoInventario, PrendaRevision, FichaTecnica } from '@/lib/types';
 import { formatCurrency, formatDateTime, sortVariantes, formatNumeroVenta } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
 import { exportToCsv } from '@/lib/exportCsv';
 import { ensureVariantesQrCodes, buscarVariantePorQr, normalizeScannedQr } from '@/lib/qrHelper';
+import { isMissingTableError } from '@/lib/costingHelper';
 import { useAuth } from '@/lib/authContext';
 import { PinLoginModal } from './PinLoginModal';
 import { QrScannerModal } from './QrScannerModal';
@@ -70,7 +71,7 @@ const AsistenteCosto: React.FC<AsistenteCostoProps> = ({ tipoOrigen, onAplicarCo
           <Calculator className="w-4 h-4 text-indigo-600" />
           <span>
             {tipoOrigen === 'confeccion_propia'
-              ? 'Guía de elementos de costo (Confección Propia)'
+              ? 'Costo rápido estimado (sin Ficha Técnica)'
               : 'Guía de costo (Reventa)'}
           </span>
         </span>
@@ -193,6 +194,7 @@ export const InventarioModule: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [highlightedVarianteId, setHighlightedVarianteId] = useState<string | null>(null);
+  const [fichasByVariante, setFichasByVariante] = useState<Map<string, FichaTecnica>>(new Map());
 
   // Modal Ingreso Masivo de Lote por Prenda (Tabla de todas sus tallas)
   const [loteProducto, setLoteProducto] = useState<Producto | null>(null);
@@ -316,6 +318,21 @@ export const InventarioModule: React.FC = () => {
         }
         if (catRes.data && catRes.data.length > 0 && !prodCategoriaId) {
           setProdCategoriaId(catRes.data[0].id);
+        }
+      }
+
+      if (isAdmin) {
+        const ficRes = await supabase
+          .from('fichas_tecnicas')
+          .select('id, variante_id, producto_id, subtotal_materiales_directos, costo_insumos_menores, costo_mano_obra, costo_variable_total, updated_at');
+        if (!ficRes.error && ficRes.data) {
+          const map = new Map<string, FichaTecnica>();
+          for (const f of ficRes.data as FichaTecnica[]) {
+            map.set(f.variante_id, f);
+          }
+          setFichasByVariante(map);
+        } else if (ficRes.error && !isMissingTableError(ficRes.error)) {
+          console.warn('Aviso al cargar fichas_tecnicas:', ficRes.error.message);
         }
       }
     } catch (err) {
@@ -709,7 +726,13 @@ export const InventarioModule: React.FC = () => {
 
     const nombreTalla = editTallaNombre.trim();
     const numPrecio = parseFloat(editTallaPrecio);
-    const numCosto = parseFloat(editTallaCosto) || 0;
+    const fichaAsociada =
+      editingTallaTarget.producto.tipo_origen !== 'reventa'
+        ? fichasByVariante.get(editingTallaTarget.variante.id)
+        : undefined;
+    const numCosto = fichaAsociada
+      ? Number(fichaAsociada.costo_variable_total) || 0
+      : parseFloat(editTallaCosto) || 0;
     const numMin = parseInt(editTallaStockMinimo, 10);
 
     if (!nombreTalla || isNaN(numPrecio) || numPrecio < 0) {
@@ -1487,11 +1510,18 @@ export const InventarioModule: React.FC = () => {
                                 {formatCurrency(v.precio)}
                               </span>
                               {isAdmin && costoNum > 0 && (
-                                <span className="text-[10px] text-slate-500 block">
-                                  Costo: {formatCurrency(costoNum)} •{' '}
-                                  <strong className={margenPesos >= 0 ? 'text-emerald-700' : 'text-rose-600'}>
-                                    {margenPct}%
-                                  </strong>
+                                <span className="text-[10px] text-slate-500 flex items-center gap-1 flex-wrap">
+                                  <span>
+                                    Costo: {formatCurrency(costoNum)} •{' '}
+                                    <strong className={margenPesos >= 0 ? 'text-emerald-700' : 'text-rose-600'}>
+                                      {margenPct}%
+                                    </strong>
+                                  </span>
+                                  {prod.tipo_origen !== 'reventa' && fichasByVariante.has(v.id) && (
+                                    <span className="px-1 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[9px]">
+                                      BOM
+                                    </span>
+                                  )}
                                 </span>
                               )}
                             </td>
@@ -1919,60 +1949,113 @@ export const InventarioModule: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    Precio de Venta ($):
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    required
-                    value={editTallaPrecio}
-                    onChange={(e) => setEditTallaPrecio(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    Costo Unitario (Opc.):
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    placeholder="Ej: 20000"
-                    value={editTallaCosto}
-                    onChange={(e) => setEditTallaCosto(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
-                  />
-                </div>
-              </div>
+              {(() => {
+                const esConfeccion = editingTallaTarget.producto.tipo_origen !== 'reventa';
+                const fichaTalla = esConfeccion
+                  ? fichasByVariante.get(editingTallaTarget.variante.id)
+                  : undefined;
 
-              {/* Resumen de margen */}
-              {parseFloat(editTallaCosto) > 0 && parseFloat(editTallaPrecio) > 0 && (
-                <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex justify-between text-xs">
-                  <span className="font-semibold text-emerald-800">Ganancia estimada por unidad:</span>
-                  <span className="font-black text-emerald-900">
-                    {formatCurrency(parseFloat(editTallaPrecio) - parseFloat(editTallaCosto))} (
-                    {Math.round(
-                      ((parseFloat(editTallaPrecio) - parseFloat(editTallaCosto)) /
-                        parseFloat(editTallaPrecio)) *
-                        100
+                return (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                          Precio de Venta ($):
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          required
+                          value={editTallaPrecio}
+                          onChange={(e) => setEditTallaPrecio(e.target.value)}
+                          className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                          {fichaTalla ? 'Costo Ficha Técnica:' : 'Costo Unitario (Opc.):'}
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder="Ej: 20000"
+                          readOnly={Boolean(fichaTalla)}
+                          value={
+                            fichaTalla
+                              ? String(Math.round(Number(fichaTalla.costo_variable_total) || 0))
+                              : editTallaCosto
+                          }
+                          onChange={(e) => {
+                            if (!fichaTalla) setEditTallaCosto(e.target.value);
+                          }}
+                          className={`w-full px-3 py-2 border rounded-xl text-xs font-bold ${
+                            fichaTalla
+                              ? 'bg-emerald-50 border-emerald-200 text-emerald-900 cursor-not-allowed'
+                              : 'bg-slate-50 border-slate-200 text-slate-900'
+                          }`}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Resumen de margen */}
+                    {(() => {
+                      const costoEfectivo = fichaTalla
+                        ? Number(fichaTalla.costo_variable_total) || 0
+                        : parseFloat(editTallaCosto) || 0;
+                      const precioEfectivo = parseFloat(editTallaPrecio) || 0;
+                      if (costoEfectivo <= 0 || precioEfectivo <= 0) return null;
+                      return (
+                        <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex justify-between text-xs">
+                          <span className="font-semibold text-emerald-800">Ganancia estimada por unidad:</span>
+                          <span className="font-black text-emerald-900">
+                            {formatCurrency(precioEfectivo - costoEfectivo)} (
+                            {Math.round(((precioEfectivo - costoEfectivo) / precioEfectivo) * 100)}
+                            %)
+                          </span>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Desglose BOM oficial o AsistenteCosto rápido */}
+                    {fichaTalla ? (
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-black text-emerald-900 flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                            <span>Costo calculado por Ficha Técnica (BOM)</span>
+                          </span>
+                          <span className="font-black text-emerald-950">
+                            {formatCurrency(fichaTalla.costo_variable_total)}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 text-[11px] text-emerald-900 pt-1 border-t border-emerald-200/70">
+                          <div>
+                            <span className="block text-[10px] text-emerald-700">Materiales</span>
+                            <strong>{formatCurrency(fichaTalla.subtotal_materiales_directos)}</strong>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] text-emerald-700">Hilos / CIF</span>
+                            <strong>{formatCurrency(fichaTalla.costo_insumos_menores)}</strong>
+                          </div>
+                          <div>
+                            <span className="block text-[10px] text-emerald-700">Mano de Obra</span>
+                            <strong>{formatCurrency(fichaTalla.costo_mano_obra)}</strong>
+                          </div>
+                        </div>
+                        <p className="text-[10px] text-emerald-800 leading-snug">
+                          Para modificar este costo sin descuadrar la receta, edítalo en{' '}
+                          <strong>Administración → Fichas & Insumos</strong>.
+                        </p>
+                      </div>
+                    ) : (
+                      <AsistenteCosto
+                        tipoOrigen={esConfeccion ? 'confeccion_propia' : 'reventa'}
+                        onAplicarCosto={(total) => setEditTallaCosto(total.toString())}
+                      />
                     )}
-                    %)
-                  </span>
-                </div>
-              )}
-
-              {/* Guía / Calculadora de elementos de costo */}
-              <AsistenteCosto
-                tipoOrigen={
-                  editingTallaTarget.producto.tipo_origen === 'reventa'
-                    ? 'reventa'
-                    : 'confeccion_propia'
-                }
-                onAplicarCosto={(total) => setEditTallaCosto(total.toString())}
-              />
+                  </>
+                );
+              })()}
 
               <div className="flex gap-2 pt-2">
                 <button

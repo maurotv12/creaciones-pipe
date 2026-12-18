@@ -23,7 +23,9 @@ import {
   Building,
   Save,
   ShieldAlert,
-  Download
+  Download,
+  Layers,
+  Scale
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -44,6 +46,8 @@ import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 import { BulkPriceEditor } from './BulkPriceEditor';
 import { AdminAnalyticsPanel } from './AdminAnalyticsPanel';
+import { CosteoProductosModule } from './CosteoProductosModule';
+import { FinanzasRentabilidadModule } from './FinanzasRentabilidadModule';
 
 interface AdminModuleProps {
   config: ConfiguracionNegocio | null;
@@ -52,7 +56,7 @@ interface AdminModuleProps {
 
 export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData }) => {
   const { usuarios, reloadUsuarios, isAdmin } = useAuth();
-  const [activeSubTab, setActiveSubTab] = useState<'colegios' | 'categorias' | 'precios' | 'reportes' | 'usuarios'>('reportes');
+  const [activeSubTab, setActiveSubTab] = useState<'colegios' | 'categorias' | 'precios' | 'costeo' | 'finanzas' | 'reportes' | 'usuarios'>('reportes');
 
   // Estados de datos
   const [colegios, setColegios] = useState<Colegio[]>([]);
@@ -548,6 +552,8 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
         <div className="flex items-center gap-1 bg-slate-800/80 p-1 rounded-2xl border border-slate-700/80 overflow-x-auto">
           {[
             { id: 'reportes', label: 'Métricas', icon: TrendingUp },
+            { id: 'costeo', label: 'Fichas & Insumos', icon: Layers },
+            { id: 'finanzas', label: 'Gastos & Equilibrio', icon: Scale },
             { id: 'precios', label: 'Precios & Tallas', icon: DollarSign },
             { id: 'colegios', label: 'Colegios', icon: School },
             { id: 'categorias', label: 'Categorías', icon: Tag },
@@ -1276,6 +1282,27 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
             ))}
           </div>
         </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* 6. SUB-PESTAÑA: FICHAS TÉCNICAS (BOM) & INSUMOS           */}
+      {/* ========================================================= */}
+      {activeSubTab === 'costeo' && (
+        <CosteoProductosModule
+          productos={productos}
+          colegios={colegios}
+          onRefreshData={() => {
+            loadAllAdminData();
+            onRefreshData?.();
+          }}
+        />
+      )}
+
+      {/* ========================================================= */}
+      {/* 7. SUB-PESTAÑA: GASTOS FIJOS, EQUILIBRIO & ESTACIONALIDAD */}
+      {/* ========================================================= */}
+      {activeSubTab === 'finanzas' && (
+        <FinanzasRentabilidadModule productos={productos} />
       )}
 
       {/* ========================================================= */}
