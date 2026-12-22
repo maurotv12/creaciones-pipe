@@ -300,6 +300,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
   };
 
   const handleMoveProducto = (prodId: string, direction: -1 | 1) => {
+    if (!isAdmin) return;
     const visibleIdx = filteredProductos.findIndex((p) => p.id === prodId);
     const targetVisibleIdx = visibleIdx + direction;
     if (visibleIdx < 0 || targetVisibleIdx < 0 || targetVisibleIdx >= filteredProductos.length) {
@@ -322,6 +323,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
   };
 
   const handleDropProducto = (sourceId: string, targetId: string) => {
+    if (!isAdmin) return;
     if (!sourceId || !targetId || sourceId === targetId) return;
     const sourceIdx = productos.findIndex((p) => p.id === sourceId);
     const targetIdx = productos.findIndex((p) => p.id === targetId);
@@ -337,7 +339,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
   };
 
   const handleSetColegioColor = async (colegioId: string, colorKey: string) => {
-    if (!colegioId) return;
+    if (!isAdmin || !colegioId) return;
     try {
       if (typeof window !== 'undefined') {
         const prev = readLocalJson<Record<string, string>>(COLEGIO_COLORS_STORAGE_KEY, {});
@@ -819,25 +821,27 @@ export const POSModule: React.FC<POSModuleProps> = ({
                 <span>Escanear QR</span>
               </button>
 
-              {/* Botón Activar Edición de Posición y Colores */}
-              <button
-                type="button"
-                onClick={() => setEditLayoutMode((prev) => !prev)}
-                className={`flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border transition-all whitespace-nowrap ${
-                  editLayoutMode
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-500/20'
-                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
-                }`}
-                title="Activa este modo para reordenar las tarjetas y asignar colores sutiles por colegio"
-              >
-                {editLayoutMode ? <Check className="w-4 h-4" /> : <Move className="w-4 h-4 text-blue-600" />}
-                <span>{editLayoutMode ? 'Listo (Guardar Vista)' : 'Editar Posición / Color'}</span>
-              </button>
+              {/* Botón Activar Edición de Posición y Colores (solo Administrador) */}
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setEditLayoutMode((prev) => !prev)}
+                  className={`flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border transition-all whitespace-nowrap ${
+                    editLayoutMode
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-md shadow-blue-500/20'
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                  }`}
+                  title="Activa este modo para reordenar las tarjetas y asignar colores sutiles por colegio"
+                >
+                  {editLayoutMode ? <Check className="w-4 h-4" /> : <Move className="w-4 h-4 text-blue-600" />}
+                  <span>{editLayoutMode ? 'Listo (Guardar Vista)' : 'Editar Posición / Color'}</span>
+                </button>
+              )}
 
             </div>
 
             {/* Panel de Organización y Color Sutil por Colegio (solo activo en modo edición) */}
-            {editLayoutMode && (
+            {isAdmin && editLayoutMode && (
               <div className="pt-3 border-t border-slate-100 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-blue-900 bg-blue-50/80 border border-blue-200 rounded-xl px-3 py-2">
                   <span>

@@ -508,9 +508,11 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
         </div>
 
         <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
+          {isAdmin && (
           <button
             type="button"
             onClick={() =>
+              isAdmin &&
               exportToCsv(
                 `ventas_${new Date().toISOString().slice(0, 10)}`,
                 [
@@ -549,6 +551,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
             <Download className="w-3.5 h-3.5" />
             <span>Exportar Excel (CSV)</span>
           </button>
+          )}
 
           <button
             onClick={loadVentas}

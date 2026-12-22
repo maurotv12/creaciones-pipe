@@ -69,8 +69,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const reloadUsuarios = useCallback(async () => {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch('/api/usuarios', { cache: 'no-store' });
+      const res = await fetch('/api/usuarios', {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
       if (res.ok) {
         const json = await res.json();
         if (Array.isArray(json.usuarios)) {
@@ -79,6 +84,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch (err) {
       console.warn('No se pudo cargar lista de empleados:', err);
+    } finally {
+      clearTimeout(timeoutId);
     }
   }, []);
 
@@ -108,15 +115,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let active = true;
 
     const initSession = async () => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 10000);
       try {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 10000);
-
         const res = await fetch('/api/auth/session', {
           cache: 'no-store',
           signal: controller.signal,
         });
-        clearTimeout(timeoutId);
 
         if (!active) return;
         const json = await res.json();
@@ -127,7 +132,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const now = Date.now();
           touchSharedActivity(now, true);
           lastHeartbeatRef.current = now;
-          await reloadUsuarios();
+          void reloadUsuarios();
         } else if (res.ok && !json.error) {
           rememberDeviceRef.current = false;
           setCurrentUser(null);
@@ -141,6 +146,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Si hubo error temporal de red, no borrar cookie; el usuario podrá reintentar
         if (active) setCurrentUser(null);
       } finally {
+        clearTimeout(timeoutId);
         if (active) setAuthLoading(false);
       }
     };
