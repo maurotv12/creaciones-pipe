@@ -27,12 +27,20 @@ export interface SessionPayload {
 }
 
 function getSecretKey(): Buffer {
-  const raw =
-    process.env.AUTH_SECRET ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    'creaciones-pipe-local-dev-secret-2026';
-  return crypto.createHash('sha256').update(raw).digest();
+  const configured = process.env.AUTH_SECRET?.trim();
+  if (configured && configured.length >= 16) {
+    return crypto.createHash('sha256').update(configured).digest();
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'Configuración insegura: la variable de entorno AUTH_SECRET es obligatoria en producción (mínimo 16 caracteres).'
+    );
+  }
+  // Fallback exclusivo para entorno de desarrollo local
+  return crypto
+    .createHash('sha256')
+    .update('creaciones-pipe-local-dev-secret-2026')
+    .digest();
 }
 
 export function getSessionTtlMs(remember?: boolean): number {
@@ -133,3 +141,47 @@ export function getServerSupabase() {
 
 export const SAFE_USER_COLUMNS =
   'id, nombre, username, email, telefono, documento, rol, activo, created_at';
+
+export interface AuthenticatedUser {
+  id: string;
+  nombre: string;
+  username?: string | null;
+  email?: string | null;
+  telefono?: string | null;
+  documento?: string | null;
+  rol: 'admin' | 'vendedor';
+  activo: boolean;
+  created_at?: string;
+}
+
+/**
+ * Valida la cookie HttpOnly y revalida en Supabase que el usuario siga activo
+ * y devuelve su rol vigente desde base de datos (no confía ciegamente en la cookie).
+ */
+export async function getAuthenticatedUser(
+  req: NextRequest
+): Promise<{ user: AuthenticatedUser; session: SessionPayload } | null> {
+  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const session = verifySessionToken(token);
+  if (!session) return null;
+
+  try {
+    const supabase = getServerSupabase();
+    const { data: user, error } = await supabase
+      .from('usuarios')
+      .select(SAFE_USER_COLUMNS)
+      .eq('id', session.userId)
+      .maybeSingle();
+
+    if (error || !user || !user.activo) {
+      return null;
+    }
+
+    return {
+      user: user as AuthenticatedUser,
+      session,
+    };
+  } catch {
+    return null;
+  }
+}

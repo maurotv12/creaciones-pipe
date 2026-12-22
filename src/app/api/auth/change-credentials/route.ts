@@ -1,17 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import {
+  getAuthenticatedUser,
   getServerSupabase,
-  SESSION_COOKIE_NAME,
-  verifySessionToken,
 } from '@/lib/sessionServer';
 
 export async function POST(req: NextRequest) {
-  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const session = verifySessionToken(token);
-  if (!session) {
+  const auth = await getAuthenticatedUser(req);
+  if (!auth) {
     return NextResponse.json(
-      { error: 'Sesión inválida o expirada.' },
+      { error: 'Sesión inválida, expirada o cuenta inactiva.' },
       { status: 401 }
     );
   }
@@ -44,7 +42,7 @@ export async function POST(req: NextRequest) {
     }
 
     if (newPin) {
-      if (session.rol !== 'admin') {
+      if (auth.user.rol !== 'admin') {
         return NextResponse.json(
           { error: 'Solo los administradores utilizan PIN de autorización exprés.' },
           { status: 403 }
@@ -62,7 +60,7 @@ export async function POST(req: NextRequest) {
     const { data: user, error: userErr } = await supabase
       .from('usuarios')
       .select('id, password_hash')
-      .eq('id', session.userId)
+      .eq('id', auth.user.id)
       .maybeSingle();
 
     if (userErr || !user || !user.password_hash) {
@@ -91,7 +89,7 @@ export async function POST(req: NextRequest) {
     const { error: updErr } = await supabase
       .from('usuarios')
       .update(updateFields)
-      .eq('id', session.userId);
+      .eq('id', auth.user.id);
 
     if (updErr) {
       return NextResponse.json({ error: updErr.message }, { status: 500 });

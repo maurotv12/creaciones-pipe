@@ -179,21 +179,15 @@ function AppContent() {
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div className="text-xs text-amber-900 space-y-0.5">
               <p className="font-bold text-sm flex items-center gap-1.5 text-amber-800">
-                <span>⚠️ Base de datos en pausa o sin conexión (Failed to fetch)</span>
+                <span>⚠️ Sin conexión con la base de datos</span>
               </p>
               <p>
-                En el plan gratuito de Supabase, la base de datos se <strong>pausa automáticamente tras 7 días sin uso</strong>. Entra a tu panel de Supabase y haz clic en <strong>&quot;Restore project&quot;</strong> (toma ~1 minuto en encender).
+                {isAdmin
+                  ? 'Verifica tu conexión a internet o revisa en tu panel de Supabase que el proyecto esté activo.'
+                  : 'No fue posible conectar con el servidor. Intenta recargar o avisa al Administrador.'}
               </p>
             </div>
             <div className="flex items-center gap-2 flex-shrink-0">
-              <a
-                href="https://supabase.com/dashboard/project/pakaxnqxmxjxxywtetkz"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-xl shadow-sm transition-colors"
-              >
-                Abrir Supabase ↗
-              </a>
               <button
                 onClick={() => window.location.reload()}
                 className="px-3 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold text-xs rounded-xl transition-colors"

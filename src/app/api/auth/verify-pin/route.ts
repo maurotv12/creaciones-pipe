@@ -1,19 +1,51 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import {
+  getAuthenticatedUser,
   getServerSupabase,
-  SESSION_COOKIE_NAME,
-  verifySessionToken,
 } from '@/lib/sessionServer';
+import {
+  checkRateLimit,
+  clearRateLimit,
+  getClientIp,
+  recordFailedAttempt,
+} from '@/lib/rateLimit';
+
+const PIN_WINDOW_MS = 10 * 60 * 1000; // 10 minutos
+const MAX_PIN_ATTEMPTS = 5;
+
+function safePlainEquals(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 export async function POST(req: NextRequest) {
   try {
-    const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-    const session = verifySessionToken(token);
-    if (!session) {
+    const auth = await getAuthenticatedUser(req);
+    if (!auth) {
       return NextResponse.json(
-        { success: false, message: 'Tu sesión ha expirado. Inicia sesión nuevamente.' },
+        { success: false, message: 'Tu sesión ha expirado o tu cuenta está inactiva. Inicia sesión nuevamente.' },
         { status: 401 }
+      );
+    }
+
+    const clientIp = getClientIp(req);
+    const pinLimitKey = `pin:${auth.user.id}:${clientIp}`;
+    const rate = checkRateLimit(pinLimitKey, MAX_PIN_ATTEMPTS, PIN_WINDOW_MS);
+    if (!rate.allowed) {
+      const mins = Math.max(1, Math.ceil(rate.retryAfterSec / 60));
+      return NextResponse.json(
+        {
+          success: false,
+          message: `Demasiados intentos de PIN fallidos. Espera ${mins} minuto(s) para reintentar.`,
+        },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(rate.retryAfterSec) },
+        }
       );
     }
 
@@ -24,7 +56,7 @@ export async function POST(req: NextRequest) {
       ? body.requiredRole
       : 'admin';
 
-    if (!pin || pin.length !== 4) {
+    if (!/^\d{4}$/.test(pin)) {
       return NextResponse.json(
         { success: false, message: 'Ingresa un PIN válido de 4 dígitos.' },
         { status: 400 }
@@ -51,6 +83,7 @@ export async function POST(req: NextRequest) {
     }
 
     let matched: (typeof data extends (infer T)[] ? T : any) | undefined;
+    let needsHashUpgrade = false;
     for (const u of data || []) {
       if (!u.pin) continue;
       if (u.pin.startsWith('$2')) {
@@ -59,16 +92,31 @@ export async function POST(req: NextRequest) {
           matched = u;
           break;
         }
-      } else if (u.pin === pin) {
+      } else if (safePlainEquals(u.pin, pin)) {
         matched = u;
+        needsHashUpgrade = true;
         break;
       }
     }
+
     if (!matched) {
+      recordFailedAttempt(pinLimitKey, PIN_WINDOW_MS);
       return NextResponse.json(
         { success: false, message: 'PIN incorrecto. Intenta de nuevo.' },
         { status: 401 }
       );
+    }
+
+    clearRateLimit(pinLimitKey);
+
+    // Migrar automáticamente PIN heredado en texto plano a hash bcrypt
+    if (needsHashUpgrade) {
+      try {
+        const hashedPin = await bcrypt.hash(pin, 10);
+        await supabase.from('usuarios').update({ pin: hashedPin }).eq('id', matched.id);
+      } catch {
+        // No bloquear autorización si falla la actualización silenciosa
+      }
     }
 
     return NextResponse.json({

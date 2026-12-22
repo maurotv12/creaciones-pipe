@@ -50,8 +50,11 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
     if (res.success) {
       setPin('');
       setErrorMsg('');
-      if (onSuccess) onSuccess(res.authorizedUser);
-      onClose();
+      if (onSuccess) {
+        onSuccess(res.authorizedUser);
+      } else {
+        onClose();
+      }
     } else {
       setErrorMsg(res.message || 'PIN incorrecto');
       setPin('');

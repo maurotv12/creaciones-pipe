@@ -4,8 +4,19 @@ import {
   createSessionToken,
   getServerSupabase,
   getSessionTtlMs,
+  SAFE_USER_COLUMNS,
   setSessionCookie,
 } from '@/lib/sessionServer';
+import {
+  checkRateLimit,
+  clearRateLimit,
+  getClientIp,
+  recordFailedAttempt,
+} from '@/lib/rateLimit';
+
+const LOGIN_WINDOW_MS = 15 * 60 * 1000; // 15 minutos
+const MAX_ATTEMPTS_PER_USER = 8;
+const MAX_ATTEMPTS_PER_IP = 20;
 
 export async function POST(req: NextRequest) {
   try {
@@ -21,10 +32,31 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const clientIp = getClientIp(req);
+    const userLimitKey = `login:user:${clientIp}:${identifier}`;
+    const ipLimitKey = `login:ip:${clientIp}`;
+
+    const userRate = checkRateLimit(userLimitKey, MAX_ATTEMPTS_PER_USER, LOGIN_WINDOW_MS);
+    const ipRate = checkRateLimit(ipLimitKey, MAX_ATTEMPTS_PER_IP, LOGIN_WINDOW_MS);
+    if (!userRate.allowed || !ipRate.allowed) {
+      const retryAfter = Math.max(userRate.retryAfterSec, ipRate.retryAfterSec);
+      const mins = Math.max(1, Math.ceil(retryAfter / 60));
+      return NextResponse.json(
+        {
+          error: `Demasiados intentos fallidos. Espera ${mins} minuto(s) antes de volver a intentar.`,
+        },
+        {
+          status: 429,
+          headers: { 'Retry-After': String(retryAfter) },
+        }
+      );
+    }
+
     const supabase = getServerSupabase();
 
     // Buscar por username (y si incluye @ y no hubo coincidencia, intentar por email)
-    const userCols = 'id, nombre, username, password_hash, email, telefono, documento, pin, rol, activo, created_at';
+    // Nunca seleccionar ni devolver el campo `pin` en el login
+    const userCols = `${SAFE_USER_COLUMNS}, password_hash`;
     let { data: user, error } = await supabase
       .from('usuarios')
       .select(userCols)
@@ -57,6 +89,8 @@ export async function POST(req: NextRequest) {
     }
 
     if (!user) {
+      recordFailedAttempt(userLimitKey, LOGIN_WINDOW_MS);
+      recordFailedAttempt(ipLimitKey, LOGIN_WINDOW_MS);
       return NextResponse.json(
         { error: 'Usuario o contraseña incorrectos.' },
         { status: 401 }
@@ -79,11 +113,16 @@ export async function POST(req: NextRequest) {
 
     const isValid = await bcrypt.compare(password, user.password_hash);
     if (!isValid) {
+      recordFailedAttempt(userLimitKey, LOGIN_WINDOW_MS);
+      recordFailedAttempt(ipLimitKey, LOGIN_WINDOW_MS);
       return NextResponse.json(
         { error: 'Usuario o contraseña incorrectos.' },
         { status: 401 }
       );
     }
+
+    clearRateLimit(userLimitKey);
+    clearRateLimit(ipLimitKey);
 
     const { password_hash: _omit, ...safeUser } = user;
     const token = createSessionToken(user.id, user.rol, remember);

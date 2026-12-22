@@ -206,6 +206,7 @@ export const InventarioModule: React.FC = () => {
   const { isAdmin, currentUser } = useAuth();
   const [showAdminPinModal, setShowAdminPinModal] = useState(false);
   const [actionAfterPin, setActionAfterPin] = useState<'colegio' | 'prenda' | null>(null);
+  const [authorizedAdminName, setAuthorizedAdminName] = useState<string | null>(null);
 
   // Modales creación
   const [showNuevoColegioModal, setShowNuevoColegioModal] = useState(false);
@@ -889,9 +890,13 @@ export const InventarioModule: React.FC = () => {
                 cantidad: iv.stock,
                 stockAnterior: 0,
                 stockNuevo: iv.stock,
-                motivo: 'Stock inicial al crear prenda',
+                motivo: authorizedAdminName
+                  ? `Stock inicial al crear prenda (Aut. ${authorizedAdminName})`
+                  : 'Stock inicial al crear prenda',
                 usuarioId: currentUser?.id,
-                usuarioNombre: currentUser?.nombre || 'Administrador',
+                usuarioNombre: authorizedAdminName
+                  ? `${currentUser?.nombre || 'Vendedor'} (Aut. ${authorizedAdminName})`
+                  : currentUser?.nombre || 'Administrador',
               });
             }
           }
@@ -899,6 +904,7 @@ export const InventarioModule: React.FC = () => {
       }
 
       setShowNuevoProductoModal(false);
+      setAuthorizedAdminName(null);
       setProdNombre('');
       setProdDescripcion('');
       loadAll();
@@ -2892,8 +2898,9 @@ export const InventarioModule: React.FC = () => {
         requiredRole="admin"
         title="Autorización Exprés Requerida"
         description="Solicita al Administrador su PIN de 4 dígitos para autorizar esta acción sin cerrar tu sesión"
-        onSuccess={() => {
+        onSuccess={(authorizedUser) => {
           setShowAdminPinModal(false);
+          setAuthorizedAdminName(authorizedUser?.nombre || 'Administrador');
           if (actionAfterPin === 'colegio') {
             setShowNuevoColegioModal(true);
           } else if (actionAfterPin === 'prenda') {

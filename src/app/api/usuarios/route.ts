@@ -1,21 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import {
+  getAuthenticatedUser,
   getServerSupabase,
   SAFE_USER_COLUMNS,
-  SESSION_COOKIE_NAME,
-  verifySessionToken,
 } from '@/lib/sessionServer';
 
 export async function GET(req: NextRequest) {
-  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const session = verifySessionToken(token);
-  if (!session) {
+  const auth = await getAuthenticatedUser(req);
+  if (!auth) {
     return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
   }
 
   const supabase = getServerSupabase();
-  const isAdmin = session.rol === 'admin';
+  const isAdmin = auth.user.rol === 'admin';
   const columns = isAdmin
     ? SAFE_USER_COLUMNS
     : 'id, nombre, username, rol, activo';
@@ -34,9 +32,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const session = verifySessionToken(token);
-  if (!session || session.rol !== 'admin') {
+  const auth = await getAuthenticatedUser(req);
+  if (!auth || auth.user.rol !== 'admin') {
     return NextResponse.json(
       { error: 'Solo un Administrador autenticado puede registrar empleados.' },
       { status: 403 }
@@ -130,9 +127,8 @@ export async function POST(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const session = verifySessionToken(token);
-  if (!session || session.rol !== 'admin') {
+  const auth = await getAuthenticatedUser(req);
+  if (!auth || auth.user.rol !== 'admin') {
     return NextResponse.json(
       { error: 'Solo un Administrador autenticado puede modificar empleados.' },
       { status: 403 }
@@ -192,7 +188,14 @@ export async function PATCH(req: NextRequest) {
     }
 
     if (body.rol !== undefined) {
-      updateFields.rol = body.rol === 'admin' ? 'admin' : 'vendedor';
+      const nextRol = body.rol === 'admin' ? 'admin' : 'vendedor';
+      if (id === auth.user.id && nextRol !== 'admin') {
+        return NextResponse.json(
+          { error: 'No puedes quitarte el rol de Administrador mientras tienes la sesión iniciada.' },
+          { status: 400 }
+        );
+      }
+      updateFields.rol = nextRol;
     }
 
     if (body.email !== undefined) {
@@ -209,7 +212,7 @@ export async function PATCH(req: NextRequest) {
 
     if (body.activo !== undefined) {
       // Evitar que el propio admin se desactive a sí mismo por accidente
-      if (id === session.userId && body.activo === false) {
+      if (id === auth.user.id && body.activo === false) {
         return NextResponse.json(
           { error: 'No puedes desactivar tu propio usuario mientras tienes la sesión iniciada.' },
           { status: 400 }
@@ -219,6 +222,32 @@ export async function PATCH(req: NextRequest) {
     }
 
     const supabase = getServerSupabase();
+
+    // Garantizar que siempre quede al menos un Administrador activo en el sistema
+    if (updateFields.activo === false || updateFields.rol === 'vendedor') {
+      const { data: targetUser } = await supabase
+        .from('usuarios')
+        .select('id, rol, activo')
+        .eq('id', id)
+        .maybeSingle();
+
+      if (targetUser && targetUser.rol === 'admin' && targetUser.activo) {
+        const { count: otherAdmins } = await supabase
+          .from('usuarios')
+          .select('id', { count: 'exact', head: true })
+          .eq('rol', 'admin')
+          .eq('activo', true)
+          .neq('id', id);
+
+        if ((otherAdmins ?? 0) === 0) {
+          return NextResponse.json(
+            { error: 'Debe existir al menos un Administrador activo en el sistema.' },
+            { status: 400 }
+          );
+        }
+      }
+    }
+
     const { data, error } = await supabase
       .from('usuarios')
       .update(updateFields)
