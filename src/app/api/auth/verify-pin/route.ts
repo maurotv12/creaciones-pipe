@@ -2,8 +2,10 @@ import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import {
+  createPinAuthToken,
   getAuthenticatedUser,
   getServerSupabase,
+  setPinAuthCookie,
 } from '@/lib/sessionServer';
 import {
   checkRateLimit,
@@ -119,7 +121,7 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       success: true,
       authorizedUser: {
         id: matched.id,
@@ -129,6 +131,14 @@ export async function POST(req: NextRequest) {
         activo: matched.activo,
       },
     });
+
+    // Emitir cookie HttpOnly efímera (5 min) que habilita operaciones autorizadas por Admin en /api/db
+    if (matched.rol === 'admin') {
+      const pinToken = createPinAuthToken(auth.user.id, matched.id, matched.nombre);
+      setPinAuthCookie(res, req, pinToken);
+    }
+
+    return res;
   } catch {
     return NextResponse.json(
       { success: false, message: 'Error procesando autorización exprés.' },

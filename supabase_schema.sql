@@ -445,3 +445,53 @@ CREATE POLICY "Acceso total fichas_tecnicas" ON fichas_tecnicas FOR ALL USING (t
 CREATE POLICY "Acceso total ficha_tecnica_items" ON ficha_tecnica_items FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Acceso total gastos_fijos" ON gastos_fijos FOR ALL USING (true) WITH CHECK (true);
 
+-- ==========================================================
+-- 21. BLINDAJE DE SEGURIDAD NIVEL 2 (CERRAR RLS PÚBLICA)
+-- Todas las consultas de la app pasan ahora por Next.js (/api/db, /api/auth/*, /api/usuarios)
+-- usando SUPABASE_SERVICE_ROLE_KEY (que omite RLS en el servidor).
+-- Al ejecutar este bloque, la llave pública (anon/publishable) queda sin acceso directo a NINGUNA tabla.
+-- IMPORTANTE: Ejecutar SOLO cuando SUPABASE_SERVICE_ROLE_KEY esté configurada en .env.local y Vercel.
+-- ==========================================================
+DROP POLICY IF EXISTS "Acceso total colegios" ON colegios;
+DROP POLICY IF EXISTS "Acceso total categorias" ON categorias;
+DROP POLICY IF EXISTS "Acceso total productos" ON productos;
+DROP POLICY IF EXISTS "Acceso total variantes" ON variantes;
+DROP POLICY IF EXISTS "Acceso total sesiones_caja" ON sesiones_caja;
+DROP POLICY IF EXISTS "Acceso total movimientos_caja" ON movimientos_caja;
+DROP POLICY IF EXISTS "Acceso total ventas" ON ventas;
+DROP POLICY IF EXISTS "Acceso total detalles_venta" ON detalles_venta;
+DROP POLICY IF EXISTS "Acceso total pedidos_confeccion" ON pedidos_confeccion;
+DROP POLICY IF EXISTS "Acceso total abonos" ON abonos;
+DROP POLICY IF EXISTS "Acceso total configuracion_negocio" ON configuracion_negocio;
+DROP POLICY IF EXISTS "Acceso total usuarios" ON usuarios;
+DROP POLICY IF EXISTS "Acceso total movimientos_inventario" ON movimientos_inventario;
+DROP POLICY IF EXISTS "Acceso total ajustes_venta" ON ajustes_venta;
+DROP POLICY IF EXISTS "Acceso total prendas_revision" ON prendas_revision;
+DROP POLICY IF EXISTS "Acceso total clientes" ON clientes;
+DROP POLICY IF EXISTS "Acceso total insumos" ON insumos;
+DROP POLICY IF EXISTS "Acceso total fichas_tecnicas" ON fichas_tecnicas;
+DROP POLICY IF EXISTS "Acceso total ficha_tecnica_items" ON ficha_tecnica_items;
+DROP POLICY IF EXISTS "Acceso total gastos_fijos" ON gastos_fijos;
+
+ALTER TABLE colegios ENABLE ROW LEVEL SECURITY;
+ALTER TABLE categorias ENABLE ROW LEVEL SECURITY;
+ALTER TABLE productos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE variantes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sesiones_caja ENABLE ROW LEVEL SECURITY;
+ALTER TABLE movimientos_caja ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ventas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE detalles_venta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pedidos_confeccion ENABLE ROW LEVEL SECURITY;
+ALTER TABLE abonos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE configuracion_negocio ENABLE ROW LEVEL SECURITY;
+ALTER TABLE usuarios ENABLE ROW LEVEL SECURITY;
+ALTER TABLE movimientos_inventario ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ajustes_venta ENABLE ROW LEVEL SECURITY;
+ALTER TABLE prendas_revision ENABLE ROW LEVEL SECURITY;
+ALTER TABLE clientes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE insumos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE fichas_tecnicas ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ficha_tecnica_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE gastos_fijos ENABLE ROW LEVEL SECURITY;
+
+

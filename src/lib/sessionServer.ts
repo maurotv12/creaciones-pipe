@@ -15,13 +15,23 @@ try {
 }
 
 export const SESSION_COOKIE_NAME = 'pipe_session';
+export const PIN_AUTH_COOKIE_NAME = 'pipe_pin_auth';
 export const SESSION_TIMEOUT_MS = 8 * 60 * 60 * 1000; // 8 horas de inactividad por defecto
 export const REMEMBER_DEVICE_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000; // 7 días si recuerda dispositivo
+export const PIN_AUTH_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutos de ventana tras PIN de Administrador
 
 export interface SessionPayload {
   userId: string;
   rol: 'admin' | 'vendedor';
   remember?: boolean;
+  iat: number;
+  exp: number;
+}
+
+export interface PinAuthPayload {
+  grantedToUserId: string;
+  authorizedByUserId: string;
+  authorizedByName: string;
   iat: number;
   exp: number;
 }
@@ -127,6 +137,76 @@ export function clearSessionCookie(res: NextResponse): void {
     path: '/',
     maxAge: 0,
   });
+  res.cookies.set({
+    name: PIN_AUTH_COOKIE_NAME,
+    value: '',
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 0,
+  });
+}
+
+export function createPinAuthToken(
+  grantedToUserId: string,
+  authorizedByUserId: string,
+  authorizedByName: string
+): string {
+  const now = Date.now();
+  const payload: PinAuthPayload = {
+    grantedToUserId,
+    authorizedByUserId,
+    authorizedByName,
+    iat: now,
+    exp: now + PIN_AUTH_TIMEOUT_MS,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', getSecretKey()).update(encoded).digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyPinAuthToken(
+  token: string | undefined | null,
+  expectedUserId: string
+): PinAuthPayload | null {
+  if (!token || !token.includes('.')) return null;
+  try {
+    const [encoded, sig] = token.split('.');
+    if (!encoded || !sig) return null;
+
+    const expectedSig = crypto.createHmac('sha256', getSecretKey()).update(encoded).digest('base64url');
+    const sigBuf = Buffer.from(sig);
+    const expectedBuf = Buffer.from(expectedSig);
+
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
+
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as PinAuthPayload;
+    if (
+      !payload.grantedToUserId ||
+      payload.grantedToUserId !== expectedUserId ||
+      !payload.exp ||
+      Date.now() > payload.exp
+    ) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function setPinAuthCookie(res: NextResponse, req: NextRequest, token: string): void {
+  res.cookies.set({
+    name: PIN_AUTH_COOKIE_NAME,
+    value: token,
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    secure: isHttpsRequest(req),
+    maxAge: Math.floor(PIN_AUTH_TIMEOUT_MS / 1000),
+  });
 }
 
 export function getServerSupabase() {
@@ -136,7 +216,12 @@ export function getServerSupabase() {
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
     '';
-  return createClient(url, key);
+  return createClient(url, key, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
 }
 
 export const SAFE_USER_COLUMNS =
