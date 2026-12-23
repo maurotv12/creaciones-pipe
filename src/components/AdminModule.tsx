@@ -86,6 +86,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   const [tempPrecio, setTempPrecio] = useState('');
   const [tempCosto, setTempCosto] = useState('');
   const [tempStockMinimo, setTempStockMinimo] = useState('');
+  const [fichasByVariante, setFichasByVariante] = useState<Map<string, number>>(new Map());
 
   // 4. Usuarios / Empleados
   const { currentUser } = useAuth();
@@ -140,12 +141,13 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
         return q;
       };
 
-      const [colRes, catRes, prodRes, venResRaw, pedRes] = await Promise.all([
+      const [colRes, catRes, prodRes, venResRaw, pedRes, ficRes] = await Promise.all([
         supabase.from('colegios').select('*').order('nombre'),
         supabase.from('categorias').select('*').order('nombre'),
         supabase.from('productos').select('*, colegios(*), categorias(*), variantes(*)').order('nombre'),
         buildVentasQuery(true),
         supabase.from('pedidos_confeccion').select('*'),
+        supabase.from('fichas_tecnicas').select('variante_id, costo_variable_total'),
       ]);
 
       let venRes = venResRaw;
@@ -155,6 +157,13 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
 
       if (colRes.data) setColegios(colRes.data);
       if (catRes.data) setCategorias(catRes.data);
+      if (!ficRes.error && ficRes.data) {
+        const fmap = new Map<string, number>();
+        for (const f of ficRes.data as { variante_id: string; costo_variable_total: number }[]) {
+          fmap.set(f.variante_id, Number(f.costo_variable_total) || 0);
+        }
+        setFichasByVariante(fmap);
+      }
       if (prodRes.data) {
         const sorted = (prodRes.data as Producto[]).map((p) => ({
           ...p,
@@ -317,7 +326,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   // ==========================================
   // LOGICA DE EDICION DE PRECIOS Y TALLAS
   // ==========================================
-  const handleGuardarPrecioVariante = async (varianteId: string) => {
+  const handleGuardarPrecioVariante = async (varianteId: string, tipoOrigen?: string | null) => {
     const numPrecio = parseFloat(tempPrecio);
     const numCosto = parseFloat(tempCosto);
     const numMin = parseInt(tempStockMinimo);
@@ -327,14 +336,23 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       return;
     }
 
-    const costoLimpio = isNaN(numCosto) || numCosto < 0 ? 0 : numCosto;
+    const tieneBom = tipoOrigen !== 'reventa' && fichasByVariante.has(varianteId);
+    const costoBom = fichasByVariante.get(varianteId);
+    const costoLimpio = tieneBom
+      ? (costoBom ?? (isNaN(numCosto) || numCosto < 0 ? 0 : numCosto))
+      : isNaN(numCosto) || numCosto < 0
+      ? 0
+      : numCosto;
 
     try {
       const updatePayload: any = {
         precio: numPrecio,
-        costo_unitario: costoLimpio,
         stock_minimo: isNaN(numMin) ? 2 : numMin,
       };
+      // Si la talla tiene Ficha Técnica (BOM), el costo se gestiona exclusivamente desde Costeo
+      if (!tieneBom) {
+        updatePayload.costo_unitario = costoLimpio;
+      }
 
       let { error } = await supabase
         .from('variantes')
@@ -355,7 +373,12 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
           variantes: sortVariantes(
             prod.variantes?.map((v) =>
               v.id === varianteId
-                ? { ...v, precio: numPrecio, costo_unitario: costoLimpio, stock_minimo: numMin || 2 }
+                ? {
+                    ...v,
+                    precio: numPrecio,
+                    costo_unitario: tieneBom ? v.costo_unitario : costoLimpio,
+                    stock_minimo: numMin || 2,
+                  }
                 : v
             )
           ),
@@ -918,7 +941,10 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                       <tbody className="divide-y divide-slate-100">
                         {prod.variantes?.map((v) => {
                           const isEditing = editingVarianteId === v.id;
-                          const costoVal = Number(v.costo_unitario) || 0;
+                          const tieneBom = prod.tipo_origen !== 'reventa' && fichasByVariante.has(v.id);
+                          const costoVal = tieneBom
+                            ? fichasByVariante.get(v.id) ?? (Number(v.costo_unitario) || 0)
+                            : Number(v.costo_unitario) || 0;
                           return (
                             <tr key={v.id} className="hover:bg-white transition-colors">
                               <td className="py-2 px-3 font-bold text-slate-800">{v.talla}</td>
@@ -937,15 +963,37 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                               </td>
                               <td className="py-2 px-3">
                                 {isEditing ? (
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    value={tempCosto}
-                                    onChange={(e) => setTempCosto(e.target.value)}
-                                    className="w-24 px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-semibold"
-                                  />
+                                  tieneBom ? (
+                                    <div
+                                      title="Costo sincronizado con Ficha Técnica (BOM). Edítalo desde Finanzas → Costeo."
+                                      className="inline-flex items-center gap-1.5 px-2 py-1 bg-indigo-50 border border-indigo-200 rounded-lg text-[11px] font-bold text-indigo-800"
+                                    >
+                                      <span>{formatCurrency(costoVal)}</span>
+                                      <span className="text-[9px] font-black uppercase bg-indigo-200/80 px-1 rounded">
+                                        BOM
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={tempCosto}
+                                      onChange={(e) => setTempCosto(e.target.value)}
+                                      className="w-24 px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-semibold"
+                                    />
+                                  )
                                 ) : costoVal > 0 ? (
-                                  <span className="text-slate-700 font-semibold">{formatCurrency(costoVal)}</span>
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <span className="text-slate-700 font-semibold">{formatCurrency(costoVal)}</span>
+                                    {tieneBom && (
+                                      <span
+                                        title="Costo calculado por Ficha Técnica (BOM)"
+                                        className="text-[9px] font-black uppercase bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded"
+                                      >
+                                        BOM
+                                      </span>
+                                    )}
+                                  </div>
                                 ) : (
                                   <span className="text-slate-400 italic text-[11px]">Sin costo</span>
                                 )}
@@ -967,7 +1015,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                                 {isEditing ? (
                                   <div className="flex items-center justify-end gap-1">
                                     <button
-                                      onClick={() => handleGuardarPrecioVariante(v.id)}
+                                      onClick={() => handleGuardarPrecioVariante(v.id, prod.tipo_origen)}
                                       className="p-1.5 bg-emerald-600 text-white rounded-lg hover:bg-emerald-700"
                                       title="Guardar Precio"
                                     >

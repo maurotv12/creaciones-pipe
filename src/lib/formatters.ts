@@ -6,6 +6,21 @@ export function formatCurrency(amount: number, symbol: string = '$'): string {
   return `${symbol} ${formatted}`;
 }
 
+/**
+ * Formatea costos unitarios pequeños conservando hasta 2 decimales cuando no son enteros
+ * (ej. $ 12,50 por botón o centímetro de tela), o enteros limpios si no hay decimales.
+ */
+export function formatUnitCost(amount: number, symbol: string = '$'): string {
+  if (isNaN(amount)) return `${symbol} 0`;
+  const rounded2 = Math.round(amount * 100) / 100;
+  if (Number.isInteger(rounded2)) {
+    return formatCurrency(rounded2, symbol);
+  }
+  const [intPart, decPart] = rounded2.toFixed(2).split('.');
+  const formattedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  return `${symbol} ${formattedInt},${decPart}`;
+}
+
 export function formatDateTime(dateStr?: string | null): string {
   if (!dateStr) return '';
   const date = new Date(dateStr);

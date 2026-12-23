@@ -279,6 +279,8 @@ export interface FichaTecnica {
   tarifa_hora_mod: number;
   insumos_menores_modo: 'fijo' | 'porcentaje';
   insumos_menores_valor: number;
+  merma_pct?: number | null;
+  costo_merma?: number | null;
   subtotal_materiales_directos: number;
   costo_insumos_menores: number;
   costo_mano_obra: number;
@@ -303,6 +305,8 @@ export interface GastoFijo {
   monto_asignado_taller: number;
   frecuencia: FrecuenciaGastoFijo;
   monto_mensual_equivalente: number;
+  vigente_desde?: string | null;
+  vigente_hasta?: string | null;
   notas?: string | null;
   activo: boolean;
   created_at?: string;

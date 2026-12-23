@@ -86,11 +86,12 @@ export const AdminAnalyticsPanel: React.FC<AdminAnalyticsPanelProps> = ({
     >();
 
     for (const v of ventasPeriodo) {
-      const ajustesDelta = (v.ajustes_venta || []).reduce(
+      const ajustes = v.ajustes_venta || [];
+      const ajustesDelta = ajustes.reduce(
         (acc, a) => acc + (Number(a.diferencia_monto) || 0),
         0
       );
-      const netoVenta = v.total + ajustesDelta;
+      const netoVenta = Math.max(0, v.total + ajustesDelta);
       ingresosNetos += netoVenta;
       const vendNombre = v.vendedor_nombre || 'Sin asignar';
       const vendEntry = porVendedor.get(vendNombre) || {
@@ -102,6 +103,7 @@ export const AdminAnalyticsPanel: React.FC<AdminAnalyticsPanelProps> = ({
       vendEntry.ventas += 1;
       vendEntry.total += netoVenta;
 
+      const costoOriginalByKey = new Map<string, number>();
       const items = v.detalles || v.detalles_venta || [];
       for (const d of items) {
         const descTotalItem = (d.descuento || 0) * d.cantidad;
@@ -115,7 +117,9 @@ export const AdminAnalyticsPanel: React.FC<AdminAnalyticsPanelProps> = ({
             ? Number(d.costo_unitario)
             : Number(varInfo?.variante.costo_unitario) || 0;
 
+        const key = d.variante_id ? `id:${d.variante_id}` : `name:${d.nombre_producto}::${d.talla}`;
         if (costoUnit > 0) {
+          costoOriginalByKey.set(key, costoUnit);
           const costoLinea = costoUnit * d.cantidad;
           costoConocido += costoLinea;
           ingresosConCostoConocido += d.subtotal;
@@ -144,8 +148,77 @@ export const AdminAnalyticsPanel: React.FC<AdminAnalyticsPanelProps> = ({
         topPrendas.set(prendaKey, prev);
       }
 
+      // Descontar ítems devueltos y sumar ítems entregados por cambio
+      for (const aj of ajustes) {
+        for (const dev of aj.items_devueltos || []) {
+          const cant = Number(dev.cantidad) || 0;
+          const sub = Number(dev.subtotal) || (Number(dev.valor_unitario) || 0) * cant;
+          if (cant <= 0) continue;
+
+          unidadesTotales -= cant;
+          const varInfo = dev.variante_id ? varianteMap.get(dev.variante_id) : undefined;
+          const key = dev.variante_id ? `id:${dev.variante_id}` : `name:${dev.nombre_producto}::${dev.talla}`;
+          const costoUnit = costoOriginalByKey.get(key) ?? (Number(varInfo?.variante.costo_unitario) || 0);
+
+          if (costoUnit > 0) {
+            costoConocido -= costoUnit * cant;
+            ingresosConCostoConocido -= sub;
+            unidadesConCosto -= cant;
+          }
+
+          const prendaKey = `${dev.nombre_producto}__${dev.talla}`;
+          const prev = topPrendas.get(prendaKey);
+          if (prev) {
+            prev.unidades = Math.max(0, prev.unidades - cant);
+            prev.ingresos = Math.max(0, prev.ingresos - sub);
+            if (costoUnit > 0) {
+              prev.utilidad -= sub - costoUnit * cant;
+            }
+          }
+        }
+
+        for (const ent of aj.items_entregados || []) {
+          const cant = Number(ent.cantidad) || 0;
+          const sub = Number(ent.subtotal) || (Number(ent.valor_unitario) || 0) * cant;
+          if (cant <= 0) continue;
+
+          unidadesTotales += cant;
+          const varInfo = ent.variante_id ? varianteMap.get(ent.variante_id) : undefined;
+          const costoUnit = Number(varInfo?.variante.costo_unitario) || 0;
+
+          if (costoUnit > 0) {
+            costoConocido += costoUnit * cant;
+            ingresosConCostoConocido += sub;
+            unidadesConCosto += cant;
+          }
+
+          const prendaKey = `${ent.nombre_producto}__${ent.talla}`;
+          const prev = topPrendas.get(prendaKey) || {
+            key: prendaKey,
+            nombre: ent.nombre_producto,
+            talla: ent.talla,
+            unidades: 0,
+            ingresos: 0,
+            utilidad: 0,
+            tieneCosto: costoUnit > 0,
+          };
+          prev.unidades += cant;
+          prev.ingresos += sub;
+          if (costoUnit > 0) {
+            prev.utilidad += sub - costoUnit * cant;
+            prev.tieneCosto = true;
+          }
+          topPrendas.set(prendaKey, prev);
+        }
+      }
+
       porVendedor.set(vendNombre, vendEntry);
     }
+
+    unidadesTotales = Math.max(0, unidadesTotales);
+    unidadesConCosto = Math.max(0, unidadesConCosto);
+    ingresosConCostoConocido = Math.max(0, ingresosConCostoConocido);
+    costoConocido = Math.max(0, costoConocido);
 
     const utilidadBruta = ingresosConCostoConocido - costoConocido;
     const margenPct =
@@ -165,6 +238,7 @@ export const AdminAnalyticsPanel: React.FC<AdminAnalyticsPanelProps> = ({
       ventasBajoCosto,
       vendedores: Array.from(porVendedor.values()).sort((a, b) => b.total - a.total),
       topPrendas: Array.from(topPrendas.values())
+        .filter((p) => p.unidades > 0)
         .sort((a, b) => b.unidades - a.unidades)
         .slice(0, 8),
     };

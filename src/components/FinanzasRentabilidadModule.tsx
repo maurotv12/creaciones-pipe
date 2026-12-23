@@ -22,6 +22,9 @@ import {
   FichaTecnica,
   FrecuenciaGastoFijo,
   GastoFijo,
+  MovimientoCaja,
+  PedidoConfeccion,
+  PrendaRevision,
   Producto,
   Variante,
   Venta,
@@ -61,6 +64,9 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
 
   const [gastosFijos, setGastosFijos] = useState<GastoFijo[]>([]);
   const [ventasAnio, setVentasAnio] = useState<Venta[]>([]);
+  const [pedidosAnio, setPedidosAnio] = useState<PedidoConfeccion[]>([]);
+  const [movimientosCajaAnio, setMovimientosCajaAnio] = useState<MovimientoCaja[]>([]);
+  const [prendasPerdidaAnio, setPrendasPerdidaAnio] = useState<PrendaRevision[]>([]);
   const [fichasMap, setFichasMap] = useState<Map<string, FichaTecnica>>(new Map());
 
   // Simulador por prenda específica
@@ -74,6 +80,8 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
   const [gastoTotalHogar, setGastoTotalHogar] = useState('');
   const [gastoPctTaller, setGastoPctTaller] = useState('30');
   const [gastoFrecuencia, setGastoFrecuencia] = useState<FrecuenciaGastoFijo>('mensual');
+  const [gastoVigenteDesde, setGastoVigenteDesde] = useState('');
+  const [gastoVigenteHasta, setGastoVigenteHasta] = useState('');
   const [gastoNotas, setGastoNotas] = useState('');
   const [savingGasto, setSavingGasto] = useState(false);
 
@@ -105,10 +113,30 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
               .order('created_at', { ascending: true })
               .limit(10000);
 
-      const [gastosRes, ventasResRaw, fichasRes] = await Promise.all([
+      const [gastosRes, ventasResRaw, fichasRes, pedidosRes, movCajaRes, perdidasRes] = await Promise.all([
         supabase.from('gastos_fijos').select('*').order('created_at', { ascending: true }),
         buildVentasQuery(true),
         supabase.from('fichas_tecnicas').select('variante_id, costo_variable_total'),
+        supabase
+          .from('pedidos_confeccion')
+          .select('*')
+          .gte('created_at', startIso)
+          .lt('created_at', endIso)
+          .limit(5000),
+        supabase
+          .from('movimientos_caja')
+          .select('*')
+          .eq('tipo', 'egreso')
+          .gte('created_at', startIso)
+          .lt('created_at', endIso)
+          .limit(5000),
+        supabase
+          .from('prendas_revision')
+          .select('*')
+          .eq('estado', 'perdida_total')
+          .gte('created_at', startIso)
+          .lt('created_at', endIso)
+          .limit(2000),
       ]);
 
       if (isMissingTableError(gastosRes.error)) {
@@ -128,6 +156,10 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
       if (ventasRes.data) {
         setVentasAnio(ventasRes.data as Venta[]);
       }
+
+      setPedidosAnio(!pedidosRes.error && pedidosRes.data ? (pedidosRes.data as PedidoConfeccion[]) : []);
+      setMovimientosCajaAnio(!movCajaRes.error && movCajaRes.data ? (movCajaRes.data as MovimientoCaja[]) : []);
+      setPrendasPerdidaAnio(!perdidasRes.error && perdidasRes.data ? (perdidasRes.data as PrendaRevision[]) : []);
 
       if (fichasRes.data) {
         const fMap = new Map<string, FichaTecnica>();
@@ -154,8 +186,11 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
       productos,
       gastosFijos,
       fichasMap,
+      pedidos: pedidosAnio,
+      movimientosCaja: movimientosCajaAnio,
+      prendasPerdida: prendasPerdidaAnio,
     });
-  }, [anioSeleccionado, ventasAnio, productos, gastosFijos, fichasMap]);
+  }, [anioSeleccionado, ventasAnio, productos, gastosFijos, fichasMap, pedidosAnio, movimientosCajaAnio, prendasPerdidaAnio]);
 
   // Variantes con costo y precio para el Simulador de Equilibrio por Prenda
   const variantesConCosto = useMemo(() => {
@@ -193,6 +228,8 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
     setGastoTotalHogar('');
     setGastoPctTaller('30');
     setGastoFrecuencia('mensual');
+    setGastoVigenteDesde('');
+    setGastoVigenteHasta('');
     setGastoNotas('');
     setM2Taller('');
     setM2Casa('');
@@ -206,6 +243,8 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
     setGastoTotalHogar(String(g.monto_total_hogar));
     setGastoPctTaller(String(g.porcentaje_taller));
     setGastoFrecuencia(g.frecuencia);
+    setGastoVigenteDesde(g.vigente_desde || '');
+    setGastoVigenteHasta(g.vigente_hasta || '');
     setGastoNotas(g.notas || '');
     setM2Taller('');
     setM2Casa('');
@@ -215,6 +254,10 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
   const handleSaveGasto = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!gastoConcepto.trim()) return;
+    if (gastoVigenteDesde && gastoVigenteHasta && gastoVigenteDesde > gastoVigenteHasta) {
+      alert('La fecha "Vigente desde" no puede ser mayor que "Vigente hasta".');
+      return;
+    }
     const totalNum = parseFloat(gastoTotalHogar) || 0;
     const pctNum = Math.min(100, Math.max(0, parseFloat(gastoPctTaller) || 0));
 
@@ -226,7 +269,7 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
 
     setSavingGasto(true);
     try {
-      const payload = {
+      const payload: Record<string, any> = {
         concepto: gastoConcepto.trim(),
         categoria: gastoCategoria,
         monto_total_hogar: totalNum,
@@ -234,20 +277,24 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
         monto_asignado_taller: calc.montoAsignadoTaller,
         frecuencia: gastoFrecuencia,
         monto_mensual_equivalente: calc.montoMensualEquivalente,
+        vigente_desde: gastoVigenteDesde || null,
+        vigente_hasta: gastoVigenteHasta || null,
         notas: gastoNotas.trim() || null,
         updated_at: new Date().toISOString(),
       };
 
-      if (editingGasto) {
-        const { error } = await supabase
-          .from('gastos_fijos')
-          .update(payload)
-          .eq('id', editingGasto.id);
-        if (error) throw error;
-      } else {
-        const { error } = await supabase.from('gastos_fijos').insert([{ ...payload, activo: true }]);
-        if (error) throw error;
+      const saveOp = async (dataToSave: Record<string, any>) =>
+        editingGasto
+          ? supabase.from('gastos_fijos').update(dataToSave).eq('id', editingGasto.id)
+          : supabase.from('gastos_fijos').insert([{ ...dataToSave, activo: true }]);
+
+      let { error } = await saveOp(payload);
+      if (error && (error.message?.includes('vigente_') || error.code === 'PGRST204')) {
+        const { vigente_desde: _d, vigente_hasta: _h, ...fallbackPayload } = payload;
+        const retry = await saveOp(fallbackPayload);
+        error = retry.error;
       }
+      if (error) throw error;
 
       setShowGastoModal(false);
       await loadFinanzasData();
@@ -400,30 +447,54 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
 
         <div
           className={`p-4 rounded-3xl border shadow-sm space-y-1 ${
-            analisis.utilidadNetaAnio >= 0
+            analisis.utilidadNetaYtd >= 0
               ? 'bg-emerald-50 border-emerald-200'
               : 'bg-rose-50 border-rose-200'
           }`}
         >
           <span
             className={`text-[10px] font-bold uppercase ${
-              analisis.utilidadNetaAnio >= 0 ? 'text-emerald-700' : 'text-rose-700'
+              analisis.utilidadNetaYtd >= 0 ? 'text-emerald-700' : 'text-rose-700'
             }`}
           >
-            Utilidad Neta Real ({anioSeleccionado})
+            Utilidad Neta a la Fecha ({analisis.mesesTranscurridos}/12 meses)
           </span>
           <p
             className={`text-xl font-black ${
-              analisis.utilidadNetaAnio >= 0 ? 'text-emerald-900' : 'text-rose-900'
+              analisis.utilidadNetaYtd >= 0 ? 'text-emerald-900' : 'text-rose-900'
             }`}
           >
-            {formatCurrency(analisis.utilidadNetaAnio)}
+            {formatCurrency(analisis.utilidadNetaYtd)}
           </p>
           <p className="text-[11px] text-slate-600">
-            Avance cobertura gastos año: <strong>{analisis.avanceEquilibrioAnualPct}%</strong>
+            Meta 12 meses: <strong>{formatCurrency(analisis.utilidadNetaAnio)}</strong> · Equilibrio año:{' '}
+            <strong>{analisis.avanceEquilibrioAnualPct}%</strong>
           </p>
         </div>
       </div>
+
+      {/* Resumen de fuentes adicionales incluidas (Confección, Gastos Operativos Caja y Mermas) */}
+      {(analisis.ingresosPedidosAnio > 0 ||
+        analisis.gastosCajaOperativosAnio > 0 ||
+        analisis.perdidasMermaAnio > 0) && (
+        <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-slate-700">
+          <span className="font-black text-slate-900 uppercase text-[10px] tracking-wider">
+            Incluido en el cálculo real:
+          </span>
+          <span>
+            Encargos Confección:{' '}
+            <strong className="text-indigo-700">{formatCurrency(analisis.ingresosPedidosAnio)}</strong>
+          </span>
+          <span>
+            Gastos Operativos Caja:{' '}
+            <strong className="text-rose-700">-{formatCurrency(analisis.gastosCajaOperativosAnio)}</strong>
+          </span>
+          <span>
+            Pérdidas / Mermas:{' '}
+            <strong className="text-rose-700">-{formatCurrency(analisis.perdidasMermaAnio)}</strong>
+          </span>
+        </div>
+      )}
 
       {/* Alerta si falta cobertura de costos en ventas */}
       {analisis.ingresosTotalesAnio > 0 && analisis.coberturaCostosPct < 95 && (
@@ -485,6 +556,11 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
                         <div className="font-bold text-slate-900">{g.concepto}</div>
                         <div className="text-[10px] text-slate-500">
                           {CATEGORIA_GASTO_LABELS[g.categoria]} · {g.frecuencia}
+                          {(g.vigente_desde || g.vigente_hasta) && (
+                            <span className="ml-1 text-indigo-700 font-semibold">
+                              · Vigencia: {g.vigente_desde || 'inicio'} → {g.vigente_hasta || 'hoy'}
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-right text-slate-600">
@@ -708,19 +784,25 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
                 <th className="py-2.5 px-3 text-right">Ventas Netas</th>
                 <th className="py-2.5 px-3 text-right">Costo Variable</th>
                 <th className="py-2.5 px-3 text-right">Contribución</th>
+                <th className="py-2.5 px-3 text-right">Caja / Merma</th>
                 <th className="py-2.5 px-3 text-right">Gastos Fijos</th>
                 <th className="py-2.5 px-3 text-right">Utilidad Neta</th>
-                <th className="py-2.5 px-3 text-right">Acumulado Año</th>
+                <th className="py-2.5 px-3 text-right">Acumulado YTD</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {analisis.meses.map((m) => (
-                <tr key={m.mesIndex} className="hover:bg-slate-50">
+                <tr key={m.mesIndex} className={m.esMesFuturo ? 'bg-slate-50/60 opacity-60' : 'hover:bg-slate-50'}>
                   <td className="py-2 px-3">
                     <span className="font-bold text-slate-900">{m.mesNombre}</span>
                     {m.esTemporadaAlta && (
                       <span className="ml-1.5 text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700">
                         Pico
+                      </span>
+                    )}
+                    {m.esMesFuturo && (
+                      <span className="ml-1 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">
+                        Futuro
                       </span>
                     )}
                   </td>
@@ -736,22 +818,35 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
                   <td className="py-2 px-3 text-right font-bold text-indigo-700">
                     {formatCurrency(m.contribucionMarginal)}
                   </td>
+                  <td className="py-2 px-3 text-right text-amber-700">
+                    {m.gastosCajaOperativos + m.perdidasMerma > 0
+                      ? `-${formatCurrency(m.gastosCajaOperativos + m.perdidasMerma)}`
+                      : '—'}
+                  </td>
                   <td className="py-2 px-3 text-right text-rose-700">
                     {formatCurrency(m.gastoFijoMensual)}
                   </td>
                   <td
                     className={`py-2 px-3 text-right font-black ${
-                      m.utilidadNeta >= 0 ? 'text-emerald-700' : 'text-rose-600'
+                      m.esMesFuturo
+                        ? 'text-slate-400'
+                        : m.utilidadNeta >= 0
+                          ? 'text-emerald-700'
+                          : 'text-rose-600'
                     }`}
                   >
-                    {formatCurrency(m.utilidadNeta)}
+                    {m.esMesFuturo ? '—' : formatCurrency(m.utilidadNeta)}
                   </td>
                   <td
                     className={`py-2 px-3 text-right font-black ${
-                      m.acumuladoNetoAnual >= 0 ? 'text-emerald-800' : 'text-amber-700'
+                      m.esMesFuturo
+                        ? 'text-slate-400'
+                        : m.acumuladoNetoAnual >= 0
+                          ? 'text-emerald-800'
+                          : 'text-amber-700'
                     }`}
                   >
-                    {formatCurrency(m.acumuladoNetoAnual)}
+                    {m.esMesFuturo ? '—' : formatCurrency(m.acumuladoNetoAnual)}
                   </td>
                 </tr>
               ))}
@@ -913,6 +1008,32 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
                   >
                     Aplicar %
                   </button>
+                </div>
+              </div>
+
+              {/* Vigencia opcional para no alterar reportes de años anteriores */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                    Vigente desde (Opcional)
+                  </label>
+                  <input
+                    type="date"
+                    value={gastoVigenteDesde}
+                    onChange={(e) => setGastoVigenteDesde(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-600 uppercase mb-1">
+                    Vigente hasta (Opcional)
+                  </label>
+                  <input
+                    type="date"
+                    value={gastoVigenteHasta}
+                    onChange={(e) => setGastoVigenteHasta(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                  />
                 </div>
               </div>
 

@@ -30,7 +30,7 @@ import {
   Producto,
   Variante,
 } from '@/lib/types';
-import { formatCurrency, sortVariantes } from '@/lib/formatters';
+import { formatCurrency, formatUnitCost, sortVariantes } from '@/lib/formatters';
 import {
   calcularCostoPorConsumo,
   calcularPrecioSugerido,
@@ -106,6 +106,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
   const [selectedInsumoToAdd, setSelectedInsumoToAdd] = useState<string>('');
   const [cantInsumoToAdd, setCantInsumoToAdd] = useState<string>('1');
 
+  const [mermaPct, setMermaPct] = useState<string>('0');
   const [menoresModo, setMenoresModo] = useState<'fijo' | 'porcentaje'>('fijo');
   const [menoresValor, setMenoresValor] = useState<string>('800');
   const [modModo, setModModo] = useState<'destajo' | 'tiempo'>('destajo');
@@ -163,9 +164,33 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
     return map;
   }, [fichas]);
 
-  // Prendas de confección propia (las de reventa no llevan BOM)
+  // Detectar insumos y fichas desactualizados (cuando el precio del catálogo cambió respecto a la ficha)
+  const { outdatedInsumoIds, outdatedFichaIds } = useMemo(() => {
+    const insumoPriceMap = new Map<string, number>();
+    for (const ins of insumos) {
+      insumoPriceMap.set(ins.id, Number(ins.costo_por_unidad_consumo) || 0);
+    }
+    const insSet = new Set<string>();
+    const ficSet = new Set<string>();
+    for (const f of fichas) {
+      for (const it of f.ficha_tecnica_items || []) {
+        if (!it.insumo_id) continue;
+        const currentPrice = insumoPriceMap.get(it.insumo_id);
+        if (currentPrice === undefined) continue;
+        const storedPrice = Number(it.costo_unitario_consumo) || 0;
+        if (Math.abs(currentPrice - storedPrice) > 0.009) {
+          insSet.add(it.insumo_id);
+          ficSet.add(f.id);
+        }
+      }
+    }
+    return { outdatedInsumoIds: insSet, outdatedFichaIds: ficSet };
+  }, [insumos, fichas]);
+
+  // Prendas activas de confección propia (las de reventa y archivadas no llevan BOM)
   const prendasConfeccion = useMemo(() => {
     return productos.filter((p) => {
+      if (p.activo === false) return false;
       if (p.tipo_origen === 'reventa') return false;
       if (filtroColegio !== 'todos' && p.colegio_id !== filtroColegio) return false;
       if (searchPrenda.trim()) {
@@ -216,6 +241,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
           costo_unitario_consumo: Number(it.costo_unitario_consumo) || 0,
         }))
       );
+      setMermaPct(String(existing.merma_pct ?? 0));
       setMenoresModo(existing.insumos_menores_modo || 'fijo');
       setMenoresValor(String(existing.insumos_menores_valor ?? 0));
       setModModo(existing.mano_obra_modo || 'destajo');
@@ -226,6 +252,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       setFichaNotas(existing.notas || '');
     } else {
       setDraftItems([]);
+      setMermaPct('0');
       setMenoresModo('fijo');
       setMenoresValor('800');
       setModModo('destajo');
@@ -245,6 +272,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
         cantidad: parseFloat(it.cantidad) || 0,
         costo_unitario_consumo: it.costo_unitario_consumo,
       })),
+      mermaPct: parseFloat(mermaPct) || 0,
       insumosMenoresModo: menoresModo,
       insumosMenoresValor: parseFloat(menoresValor) || 0,
       manoObraModo: modModo,
@@ -252,7 +280,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       minutosConfeccion: parseFloat(modMinutos) || 0,
       tarifaHoraMod: parseFloat(modTarifaHora) || 0,
     });
-  }, [draftItems, menoresModo, menoresValor, modModo, modValor, modMinutos, modTarifaHora]);
+  }, [draftItems, mermaPct, menoresModo, menoresValor, modModo, modValor, modMinutos, modTarifaHora]);
 
   const precioSugeridoLive = useMemo(() => {
     return calcularPrecioSugerido(
@@ -318,12 +346,20 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
         updated_at: new Date().toISOString(),
       };
 
+      const precioCambio =
+        editingInsumo &&
+        Math.abs((Number(editingInsumo.costo_por_unidad_consumo) || 0) - costoConsumo) > 0.009;
+      let updatedInsumoForSync: Insumo | null = null;
+
       if (editingInsumo) {
         const { error } = await supabase
           .from('insumos')
           .update(payload)
           .eq('id', editingInsumo.id);
         if (error) throw error;
+        if (precioCambio) {
+          updatedInsumoForSync = { ...editingInsumo, ...payload };
+        }
       } else {
         const { error } = await supabase.from('insumos').insert([payload]);
         if (error) throw error;
@@ -331,6 +367,15 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
 
       setShowInsumoModal(false);
       await loadCosteoData();
+
+      if (updatedInsumoForSync) {
+        const afectadas = fichas.filter((f) =>
+          (f.ficha_tecnica_items || []).some((it) => it.insumo_id === updatedInsumoForSync!.id)
+        );
+        if (afectadas.length > 0) {
+          await handleRecalcularFichasPorInsumo(updatedInsumoForSync);
+        }
+      }
     } catch (err: any) {
       alert('Error guardando insumo: ' + err.message);
     } finally {
@@ -369,7 +414,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
     }
     if (
       !confirm(
-        `Se actualizarán ${fichasAfectadas.length} ficha(s) técnica(s) que usan "${ins.nombre}" al nuevo costo de ${formatCurrency(
+        `Se actualizarán ${fichasAfectadas.length} ficha(s) técnica(s) que usan "${ins.nombre}" al nuevo costo de ${formatUnitCost(
           ins.costo_por_unidad_consumo
         )} por ${ins.unidad_consumo}, y se actualizará el costo actual en Inventario.\n\nLas ventas ya registradas en el pasado NO se modificarán (conservan su costo histórico). ¿Continuar?`
       )
@@ -415,6 +460,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
             cantidad: Number(it.cantidad) || 0,
             costo_unitario_consumo: Number(it.costo_unitario_consumo) || 0,
           })),
+          mermaPct: Number(ficha.merma_pct) || 0,
           insumosMenoresModo: ficha.insumos_menores_modo,
           insumosMenoresValor: Number(ficha.insumos_menores_valor) || 0,
           manoObraModo: ficha.mano_obra_modo,
@@ -423,16 +469,23 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
           tarifaHoraMod: Number(ficha.tarifa_hora_mod) || 0,
         });
 
-        await supabase
+        const fichaUpd: Record<string, any> = {
+          subtotal_materiales_directos: totales.subtotalMaterialesDirectos,
+          costo_merma: totales.costoMerma,
+          costo_insumos_menores: totales.costoInsumosMenores,
+          costo_mano_obra: totales.costoManoObra,
+          costo_variable_total: totales.costoVariableTotal,
+          updated_at: new Date().toISOString(),
+        };
+
+        let { error: fUpdErr } = await supabase
           .from('fichas_tecnicas')
-          .update({
-            subtotal_materiales_directos: totales.subtotalMaterialesDirectos,
-            costo_insumos_menores: totales.costoInsumosMenores,
-            costo_mano_obra: totales.costoManoObra,
-            costo_variable_total: totales.costoVariableTotal,
-            updated_at: new Date().toISOString(),
-          })
+          .update(fichaUpd)
           .eq('id', ficha.id);
+        if (fUpdErr && (fUpdErr.message?.includes('costo_merma') || fUpdErr.code === 'PGRST204')) {
+          const { costo_merma: _cm, ...baseUpd } = fichaUpd;
+          await supabase.from('fichas_tecnicas').update(baseUpd).eq('id', ficha.id);
+        }
 
         await supabase
           .from('variantes')
@@ -477,7 +530,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
   const persistFichaParaVariante = async (variante: Variante, productoId: string) => {
     const existing = fichasByVariante.get(variante.id);
 
-    const headerPayload = {
+    const headerPayload: Record<string, any> = {
       variante_id: variante.id,
       producto_id: productoId,
       mano_obra_modo: modModo,
@@ -486,6 +539,8 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       tarifa_hora_mod: parseFloat(modTarifaHora) || 0,
       insumos_menores_modo: menoresModo,
       insumos_menores_valor: parseFloat(menoresValor) || 0,
+      merma_pct: Math.min(50, Math.max(0, parseFloat(mermaPct) || 0)),
+      costo_merma: totalesLive.costoMerma,
       subtotal_materiales_directos: totalesLive.subtotalMaterialesDirectos,
       costo_insumos_menores: totalesLive.costoInsumosMenores,
       costo_mano_obra: totalesLive.costoManoObra,
@@ -496,12 +551,25 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
     };
 
     let fichaId = existing?.id;
+    let backupItems: FichaTecnicaItem[] = [];
 
     if (fichaId) {
-      const { error } = await supabase
+      // Respaldar ítems actuales antes de actualizar para restaurar si falla la inserción
+      const { data: prevItems } = await supabase
+        .from('ficha_tecnica_items')
+        .select('*')
+        .eq('ficha_id', fichaId);
+      backupItems = (prevItems as FichaTecnicaItem[]) || [];
+
+      let { error } = await supabase
         .from('fichas_tecnicas')
         .update(headerPayload)
         .eq('id', fichaId);
+      if (error && (error.message?.includes('merma') || error.code === 'PGRST204')) {
+        const { merma_pct: _mp, costo_merma: _cm, ...baseHeader } = headerPayload;
+        const retry = await supabase.from('fichas_tecnicas').update(baseHeader).eq('id', fichaId);
+        error = retry.error;
+      }
       if (error) throw error;
 
       const { error: delError } = await supabase
@@ -510,11 +578,17 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
         .eq('ficha_id', fichaId);
       if (delError) throw delError;
     } else {
-      const { data: inserted, error } = await supabase
+      let { data: inserted, error } = await supabase
         .from('fichas_tecnicas')
         .insert([headerPayload])
         .select('id')
         .single();
+      if (error && (error.message?.includes('merma') || error.code === 'PGRST204')) {
+        const { merma_pct: _mp, costo_merma: _cm, ...baseHeader } = headerPayload;
+        const retry = await supabase.from('fichas_tecnicas').insert([baseHeader]).select('id').single();
+        inserted = retry.data;
+        error = retry.error;
+      }
       if (error) throw error;
       fichaId = inserted.id;
     }
@@ -533,7 +607,14 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
         };
       });
       const { error: itemsErr } = await supabase.from('ficha_tecnica_items').insert(rows);
-      if (itemsErr) throw itemsErr;
+      if (itemsErr) {
+        // Restaurar ítems previos si existían para no dejar la ficha vacía
+        if (backupItems.length > 0) {
+          const restoreRows = backupItems.map(({ id: _id, created_at: _c, ...rest }) => rest);
+          await supabase.from('ficha_tecnica_items').insert(restoreRows);
+        }
+        throw itemsErr;
+      }
     }
 
     // Sincronizar costo_unitario en variantes para POS e Inventario
@@ -599,9 +680,12 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
   };
 
   const handleClonarTallas = async () => {
-    if (!selectedProducto || clonarTargetIds.length === 0) return;
+    if (!selectedProducto || !selectedVariante || clonarTargetIds.length === 0) return;
     setClonando(true);
     try {
+      // Guardar primero la talla origen para no perder cambios sin guardar al recargar
+      await persistFichaParaVariante(selectedVariante, selectedProducto.id);
+
       for (const targetId of clonarTargetIds) {
         const targetVar = variantesOrdenadas.find((v) => v.id === targetId);
         if (targetVar) {
@@ -613,7 +697,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       onRefreshData?.();
       setFeedbackMsg({
         type: 'ok',
-        text: `Ficha clonada a ${clonarTargetIds.length} talla(s). Ahora puedes seleccionar cada talla y ajustar solo los metros de tela.`,
+        text: `Talla ${selectedVariante.talla} guardada y clonada a ${clonarTargetIds.length} talla(s). Ahora puedes seleccionar cada talla y ajustar solo los metros de tela.`,
       });
     } catch (err: any) {
       alert('Error clonando ficha: ' + err.message);
@@ -767,11 +851,22 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                     const countFichas = fichas.filter((f) =>
                       (f.ficha_tecnica_items || []).some((it) => it.insumo_id === ins.id)
                     ).length;
+                    const isOutdated = outdatedInsumoIds.has(ins.id);
 
                     return (
-                      <tr key={ins.id} className="hover:bg-slate-50">
+                      <tr key={ins.id} className={`hover:bg-slate-50 ${isOutdated ? 'bg-amber-50/40' : ''}`}>
                         <td className="py-2.5 px-3">
-                          <div className="font-bold text-slate-900">{ins.nombre}</div>
+                          <div className="font-bold text-slate-900 flex items-center gap-1.5 flex-wrap">
+                            <span>{ins.nombre}</span>
+                            {isOutdated && (
+                              <span
+                                title="Hay fichas técnicas guardadas con un precio anterior de este insumo. Pulsa Sincronizar."
+                                className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[9px] font-black uppercase"
+                              >
+                                Desactualizado
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[10px] text-slate-500">
                             {CATEGORIA_INSUMO_LABELS[ins.categoria]}
                             {ins.proveedor ? ` • Prov: ${ins.proveedor}` : ''}
@@ -786,7 +881,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                         </td>
                         <td className="py-2.5 px-3 text-right">
                           <span className="inline-block px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 font-black">
-                            {formatCurrency(ins.costo_por_unidad_consumo)} / {ins.unidad_consumo}
+                            {formatUnitCost(ins.costo_por_unidad_consumo)} / {ins.unidad_consumo}
                           </span>
                         </td>
                         <td className="py-2.5 px-3 text-center">
@@ -801,7 +896,11 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                                 onClick={() => handleRecalcularFichasPorInsumo(ins)}
                                 disabled={recalculandoInsumoId === ins.id}
                                 title="Recalcular fichas e inventario con el precio actual de este insumo"
-                                className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-[10px] font-bold flex items-center gap-1"
+                                className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 border ${
+                                  isOutdated
+                                    ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600 shadow-sm'
+                                    : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                                }`}
                               >
                                 <RefreshCw
                                   className={`w-3 h-3 ${
@@ -964,33 +1063,70 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                     </p>
                     <div className="flex flex-wrap gap-1.5">
                       {variantesOrdenadas.map((v) => {
-                        const tieneFicha = fichasByVariante.has(v.id);
+                        const fichaVar = fichasByVariante.get(v.id);
+                        const tieneFicha = Boolean(fichaVar);
+                        const fichaDesactualizada = Boolean(fichaVar && outdatedFichaIds.has(fichaVar.id));
                         const active = selectedVariante.id === v.id;
                         return (
                           <button
                             key={v.id}
                             type="button"
                             onClick={() => setSelectedVarianteId(v.id)}
+                            title={
+                              fichaDesactualizada
+                                ? 'Esta talla tiene insumos con precio desactualizado respecto al catálogo'
+                                : undefined
+                            }
                             className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
                               active
                                 ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
+                                : fichaDesactualizada
+                                ? 'bg-amber-50 text-amber-800 border-amber-300 hover:bg-amber-100'
                                 : tieneFicha
                                 ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
                                 : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                             }`}
                           >
                             <span>{v.talla}</span>
-                            {tieneFicha && (
+                            {fichaDesactualizada ? (
+                              <AlertTriangle
+                                className={`w-3 h-3 ${active ? 'text-amber-400' : 'text-amber-600'}`}
+                              />
+                            ) : tieneFicha ? (
                               <CheckCircle2
                                 className={`w-3 h-3 ${active ? 'text-emerald-400' : 'text-emerald-600'}`}
                               />
-                            )}
+                            ) : null}
                           </button>
                         );
                       })}
                     </div>
                   </div>
                 </div>
+
+                {(() => {
+                  const fichaActual = fichasByVariante.get(selectedVariante.id);
+                  if (!fichaActual || !outdatedFichaIds.has(fichaActual.id)) return null;
+                  return (
+                    <div className="p-3 bg-amber-50 border border-amber-300 rounded-2xl text-xs text-amber-900 flex items-center justify-between gap-3">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <span>
+                          <strong>Precio de insumo desactualizado:</strong> Uno o más materiales de esta ficha
+                          cambiaron de precio en el Catálogo de Insumos. Sincronízalos desde el catálogo para
+                          mantener el CVU al día.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setVista('insumos')}
+                        className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-[11px] shrink-0"
+                      >
+                        Ir a Insumos
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 {/* Sección A: Materiales Directos */}
                 <div className="space-y-3">
@@ -1024,7 +1160,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                         <option value="">-- Seleccionar insumo del catálogo --</option>
                         {insumos.map((ins) => (
                           <option key={ins.id} value={ins.id}>
-                            {ins.nombre} ({formatCurrency(ins.costo_por_unidad_consumo)} / {ins.unidad_consumo})
+                            {ins.nombre} ({formatUnitCost(ins.costo_por_unidad_consumo)} / {ins.unidad_consumo})
                           </option>
                         ))}
                       </select>
@@ -1094,7 +1230,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                                   />
                                 </td>
                                 <td className="py-2 px-3 text-right text-slate-600">
-                                  {formatCurrency(it.costo_unitario_consumo)}
+                                  {formatUnitCost(it.costo_unitario_consumo)}
                                 </td>
                                 <td className="py-2 px-3 text-right font-bold text-slate-900">
                                   {formatCurrency(sub)}
@@ -1119,6 +1255,32 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                       </table>
                     </div>
                   )}
+
+                  {/* Merma / Desperdicio de corte */}
+                  <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[11px] font-black text-amber-900 uppercase">
+                        Merma / Desperdicio de Corte (% sobre Materiales)
+                      </p>
+                      <p className="text-[10px] text-amber-800/80">
+                        En confección suele ser 5%–15% por retazos y desperdicio de tela al cortar.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <input
+                        type="number"
+                        min="0"
+                        max="50"
+                        step="0.5"
+                        value={mermaPct}
+                        onChange={(e) => setMermaPct(e.target.value)}
+                        className="w-20 px-2.5 py-1.5 bg-white border border-amber-300 rounded-xl text-xs font-black text-slate-900 text-center"
+                      />
+                      <span className="text-xs font-black text-amber-900">
+                        % = {formatCurrency(totalesLive.costoMerma)}
+                      </span>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Sección B y C: Insumos Menores (CIF) + Mano de Obra Directa (MOD) */}
@@ -1262,7 +1424,8 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                         {formatCurrency(totalesLive.costoVariableTotal)}
                       </p>
                       <p className="text-[10px] text-slate-300">
-                        Mat: {formatCurrency(totalesLive.subtotalMaterialesDirectos)} · CIF:{' '}
+                        Mat: {formatCurrency(totalesLive.subtotalMaterialesDirectos)} · Merma:{' '}
+                        {formatCurrency(totalesLive.costoMerma)} · CIF:{' '}
                         {formatCurrency(totalesLive.costoInsumosMenores)} · MOD:{' '}
                         {formatCurrency(totalesLive.costoManoObra)}
                       </p>
@@ -1508,7 +1671,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                   <span>Costo calculado por {insUnidadConsumo || 'unidad'}:</span>
                 </span>
                 <span className="text-sm font-black text-emerald-900">
-                  {formatCurrency(
+                  {formatUnitCost(
                     calcularCostoPorConsumo(
                       parseFloat(insPrecioCompra) || 0,
                       parseFloat(insFactor) || 0

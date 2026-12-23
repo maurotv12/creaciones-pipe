@@ -670,5 +670,16 @@ REVOKE ALL ON FUNCTION registrar_venta_pos(JSONB, JSONB, UUID, TEXT) FROM anon;
 REVOKE ALL ON FUNCTION registrar_venta_pos(JSONB, JSONB, UUID, TEXT) FROM authenticated;
 GRANT EXECUTE ON FUNCTION registrar_venta_pos(JSONB, JSONB, UUID, TEXT) TO service_role;
 
+-- ==========================================================
+-- 23. COSTEO TEXTIL (MERMA DE CORTE) Y VIGENCIA DE GASTOS FIJOS
+-- Agrega % de merma/desperdicio de corte en fichas_tecnicas y
+-- rango de vigencia (vigente_desde / vigente_hasta) en gastos_fijos.
+-- ==========================================================
+ALTER TABLE fichas_tecnicas ADD COLUMN IF NOT EXISTS merma_pct NUMERIC(5, 2) DEFAULT 0;
+ALTER TABLE fichas_tecnicas ADD COLUMN IF NOT EXISTS costo_merma NUMERIC(12, 2) DEFAULT 0;
+
+ALTER TABLE gastos_fijos ADD COLUMN IF NOT EXISTS vigente_desde DATE;
+ALTER TABLE gastos_fijos ADD COLUMN IF NOT EXISTS vigente_hasta DATE;
+
 
 

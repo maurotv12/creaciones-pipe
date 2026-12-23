@@ -1046,7 +1046,10 @@ export const InventarioModule: React.FC = () => {
         const stockAnterior = freshVar.stock || 0;
         const stockNuevo = stockAnterior + item.qty;
         const updateData: Record<string, any> = { stock: stockNuevo };
-        if (isAdmin && item.costoStr.trim() !== '') {
+        const tieneBom =
+          loteProducto.tipo_origen !== 'reventa' && fichasByVariante.has(item.variante.id);
+        // Si la talla tiene Ficha Técnica (BOM), no se sobrescribe costo_unitario desde el ingreso de lote
+        if (isAdmin && !tieneBom && item.costoStr.trim() !== '') {
           const parsedCost = parseFloat(item.costoStr);
           if (!isNaN(parsedCost) && parsedCost >= 0) {
             updateData.costo_unitario = parsedCost;
@@ -2807,6 +2810,9 @@ export const InventarioModule: React.FC = () => {
                   <tbody className="divide-y divide-slate-100">
                     {(loteProducto.variantes || []).map((v) => {
                       const addQty = parseInt(loteCantidades[v.id] || '0', 10) || 0;
+                      const fichaBom =
+                        loteProducto.tipo_origen !== 'reventa' ? fichasByVariante.get(v.id) : undefined;
+                      const tieneBom = Boolean(fichaBom);
                       return (
                         <tr key={v.id} className={addQty > 0 ? 'bg-emerald-50/40' : ''}>
                           <td className="py-2.5 px-3 font-bold text-slate-900">Talla {v.talla}</td>
@@ -2826,16 +2832,28 @@ export const InventarioModule: React.FC = () => {
                             />
                           </td>
                           <td className="py-2.5 px-3 text-right">
-                            <input
-                              type="number"
-                              min="0"
-                              placeholder={v.costo_unitario ? String(v.costo_unitario) : '0'}
-                              value={loteCostos[v.id] ?? ''}
-                              onChange={(e) =>
-                                setLoteCostos((prev) => ({ ...prev, [v.id]: e.target.value }))
-                              }
-                              className="w-28 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-right font-semibold text-slate-800"
-                            />
+                            {tieneBom ? (
+                              <div
+                                title="Costo sincronizado con Ficha Técnica (BOM). Edítalo desde Finanzas → Costeo."
+                                className="inline-flex items-center justify-end gap-1.5 px-2.5 py-1.5 bg-indigo-50 border border-indigo-200 rounded-lg text-xs font-bold text-indigo-800"
+                              >
+                                <span>{formatCurrency(fichaBom?.costo_variable_total ?? v.costo_unitario ?? 0)}</span>
+                                <span className="text-[9px] font-black uppercase bg-indigo-200/80 px-1 rounded">
+                                  BOM
+                                </span>
+                              </div>
+                            ) : (
+                              <input
+                                type="number"
+                                min="0"
+                                placeholder={v.costo_unitario ? String(v.costo_unitario) : '0'}
+                                value={loteCostos[v.id] ?? ''}
+                                onChange={(e) =>
+                                  setLoteCostos((prev) => ({ ...prev, [v.id]: e.target.value }))
+                                }
+                                className="w-28 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-right font-semibold text-slate-800"
+                              />
+                            )}
                           </td>
                         </tr>
                       );

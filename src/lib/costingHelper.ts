@@ -2,6 +2,9 @@ import {
   FichaTecnica,
   FrecuenciaGastoFijo,
   GastoFijo,
+  MovimientoCaja,
+  PedidoConfeccion,
+  PrendaRevision,
   Producto,
   Variante,
   Venta,
@@ -38,6 +41,7 @@ export interface ItemCalculoFicha {
 
 export interface ResultadoCalculoFicha {
   subtotalMaterialesDirectos: number;
+  costoMerma: number;
   costoInsumosMenores: number;
   costoManoObra: number;
   costoVariableTotal: number;
@@ -45,6 +49,7 @@ export interface ResultadoCalculoFicha {
 
 export function calcularTotalesFicha(params: {
   items: ItemCalculoFicha[];
+  mermaPct?: number;
   insumosMenoresModo: 'fijo' | 'porcentaje';
   insumosMenoresValor: number;
   manoObraModo: 'destajo' | 'tiempo';
@@ -59,6 +64,9 @@ export function calcularTotalesFicha(params: {
       return acc + cant * cu;
     }, 0)
   );
+
+  const mermaPct = Math.min(50, Math.max(0, Number(params.mermaPct) || 0));
+  const costoMerma = Math.round(subtotalMaterialesDirectos * (mermaPct / 100));
 
   const valorMenores = Math.max(0, Number(params.insumosMenoresValor) || 0);
   const costoInsumosMenores =
@@ -76,11 +84,12 @@ export function calcularTotalesFicha(params: {
   }
 
   const costoVariableTotal = Math.round(
-    subtotalMaterialesDirectos + costoInsumosMenores + costoManoObra
+    subtotalMaterialesDirectos + costoMerma + costoInsumosMenores + costoManoObra
   );
 
   return {
     subtotalMaterialesDirectos,
+    costoMerma,
     costoInsumosMenores,
     costoManoObra,
     costoVariableTotal,
@@ -121,15 +130,57 @@ export function calcularGastoFijo(params: {
   return { montoAsignadoTaller, montoMensualEquivalente };
 }
 
+/**
+ * Determina si un gasto fijo aplica en un año y mes (0..11) específicos según sus fechas de vigencia.
+ * Si no tiene `vigente_desde` ni `vigente_hasta`, aplica a todos los meses mientras esté activo.
+ */
+export function esGastoFijoVigenteEnMes(
+  gasto: GastoFijo,
+  anio: number,
+  mesIndex: number
+): boolean {
+  if (gasto.activo === false) return false;
+  const inicioMes = new Date(anio, mesIndex, 1);
+  const finMes = new Date(anio, mesIndex + 1, 0, 23, 59, 59, 999);
+
+  if (gasto.vigente_desde) {
+    const desde = new Date(`${gasto.vigente_desde}T00:00:00`);
+    if (!isNaN(desde.getTime()) && finMes < desde) return false;
+  }
+  if (gasto.vigente_hasta) {
+    const hasta = new Date(`${gasto.vigente_hasta}T23:59:59`);
+    if (!isNaN(hasta.getTime()) && inicioMes > hasta) return false;
+  }
+  return true;
+}
+
+/**
+ * Identifica si un egreso de caja corresponde a una devolución/anulación de venta o pedido
+ * (para no descontarlo doble en rentabilidad, ya que esos montos ya se restan de los ingresos).
+ */
+export function esEgresoDevolucionCaja(concepto?: string | null): boolean {
+  const c = (concepto || '').trim().toLowerCase();
+  return (
+    c.startsWith('devolución') ||
+    c.startsWith('devolucion') ||
+    c.startsWith('anulación') ||
+    c.startsWith('anulacion')
+  );
+}
+
 export interface ResumenMesEstacional {
   mesIndex: number; // 0..11
   mesNombre: string;
   mesCorto: string;
   esTemporadaAlta: boolean;
+  esMesFuturo: boolean;
   ingresosNetos: number;
+  ingresosPedidosConfeccion: number;
   ingresosConCosto: number;
   costoVariable: number;
   contribucionMarginal: number;
+  gastosCajaOperativos: number;
+  perdidasMerma: number;
   gastoFijoMensual: number;
   utilidadNeta: number;
   acumuladoNetoAnual: number;
@@ -141,16 +192,22 @@ export interface ResumenMesEstacional {
 
 export interface ResultadoRentabilidadAnual {
   anio: number;
-  gastoFijoMensual: number;
-  gastoFijoAnual: number;
+  mesesTranscurridos: number;
+  gastoFijoMensual: number; // promedio mensual vigente en el año
+  gastoFijoYtd: number; // gastos fijos solo de meses ya transcurridos
+  gastoFijoAnual: number; // gastos fijos de los 12 meses del año
   ingresosTotalesAnio: number;
+  ingresosPedidosAnio: number;
   ingresosConCostoAnio: number;
   costoVariableAnio: number;
   contribucionTotalAnio: number;
-  utilidadNetaAnio: number;
+  gastosCajaOperativosAnio: number;
+  perdidasMermaAnio: number;
+  utilidadNetaYtd: number; // utilidad real acumulada a la fecha (sin restar meses futuros)
+  utilidadNetaAnio: number; // utilidad neta proyectada contra los 12 meses de gastos fijos
   unidadesTotalesAnio: number;
   unidadesConCostoAnio: number;
-  coberturaCostosPct: number; // % de ingresos que tienen costo conocido
+  coberturaCostosPct: number; // 0..100 % de ingresos que tienen costo conocido
   razonMargenContribucion: number; // 0..1
   margenContribucionPromedioUnit: number; // MCU promedio ponderado en $
   puntoEquilibrioMensualPesos: number | null;
@@ -182,15 +239,25 @@ export function calcularRentabilidadAnual(params: {
   productos: Producto[];
   gastosFijos: GastoFijo[];
   fichasMap?: Map<string, FichaTecnica>;
+  pedidos?: PedidoConfeccion[];
+  movimientosCaja?: MovimientoCaja[];
+  prendasPerdida?: PrendaRevision[];
+  fechaReferencia?: Date;
 }): ResultadoRentabilidadAnual {
-  const { anio, ventas, productos, gastosFijos, fichasMap } = params;
+  const {
+    anio,
+    ventas,
+    productos,
+    gastosFijos,
+    fichasMap,
+    pedidos = [],
+    movimientosCaja = [],
+    prendasPerdida = [],
+    fechaReferencia = new Date(),
+  } = params;
 
-  const gastoFijoMensual = Math.round(
-    gastosFijos
-      .filter((g) => g.activo !== false)
-      .reduce((acc, g) => acc + (Number(g.monto_mensual_equivalente) || 0), 0)
-  );
-  const gastoFijoAnual = gastoFijoMensual * 12;
+  const refYear = fechaReferencia.getFullYear();
+  const refMonth = fechaReferencia.getMonth(); // 0..11
 
   const varianteMap = new Map<string, { producto: Producto; variante: Variante }>();
   for (const p of productos) {
@@ -199,24 +266,48 @@ export function calcularRentabilidadAnual(params: {
     }
   }
 
-  const buckets = MESES_ES.map((m, idx) => ({
-    mesIndex: idx,
-    mesNombre: m.largo,
-    mesCorto: m.corto,
-    esTemporadaAlta: m.alta,
-    ingresosNetos: 0,
-    ingresosConCosto: 0,
-    costoVariable: 0,
-    contribucionMarginal: 0,
-    gastoFijoMensual,
-    utilidadNeta: -gastoFijoMensual,
-    acumuladoNetoAnual: 0,
-    unidadesVendidas: 0,
-    unidadesConCosto: 0,
-    ingresosConfeccion: 0,
-    ingresosReventa: 0,
-  }));
+  const resolverCostoVariante = (varianteId?: string | null, costoSnapshot?: number | null): number => {
+    if (Number(costoSnapshot) > 0) return Number(costoSnapshot);
+    const varInfo = varianteId ? varianteMap.get(varianteId) : undefined;
+    if (Number(varInfo?.variante.costo_unitario) > 0) {
+      return Number(varInfo?.variante.costo_unitario);
+    }
+    const ficha = varianteId && fichasMap ? fichasMap.get(varianteId) : undefined;
+    return Number(ficha?.costo_variable_total) || 0;
+  };
 
+  const buckets: ResumenMesEstacional[] = MESES_ES.map((m, idx) => {
+    const esMesFuturo = anio > refYear || (anio === refYear && idx > refMonth);
+    const gfMes = Math.round(
+      gastosFijos
+        .filter((g) => esGastoFijoVigenteEnMes(g, anio, idx))
+        .reduce((acc, g) => acc + (Number(g.monto_mensual_equivalente) || 0), 0)
+    );
+
+    return {
+      mesIndex: idx,
+      mesNombre: m.largo,
+      mesCorto: m.corto,
+      esTemporadaAlta: m.alta,
+      esMesFuturo,
+      ingresosNetos: 0,
+      ingresosPedidosConfeccion: 0,
+      ingresosConCosto: 0,
+      costoVariable: 0,
+      contribucionMarginal: 0,
+      gastosCajaOperativos: 0,
+      perdidasMerma: 0,
+      gastoFijoMensual: gfMes,
+      utilidadNeta: esMesFuturo ? 0 : -gfMes,
+      acumuladoNetoAnual: 0,
+      unidadesVendidas: 0,
+      unidadesConCosto: 0,
+      ingresosConfeccion: 0,
+      ingresosReventa: 0,
+    };
+  });
+
+  // 1. Ventas POS + ajustes de devoluciones y cambios
   for (const v of ventas) {
     if (v.estado === 'anulada') continue;
     const dFecha = new Date(v.created_at);
@@ -225,12 +316,13 @@ export function calcularRentabilidadAnual(params: {
     const bucket = buckets[mIdx];
     if (!bucket) continue;
 
-    const ajustesDelta = (v.ajustes_venta || []).reduce(
-      (acc, a) => acc + (Number(a.diferencia_monto) || 0),
-      0
-    );
-    const netoVenta = (Number(v.total) || 0) + ajustesDelta;
+    const ajustes = v.ajustes_venta || [];
+    const ajustesDelta = ajustes.reduce((acc, a) => acc + (Number(a.diferencia_monto) || 0), 0);
+    const netoVenta = Math.max(0, (Number(v.total) || 0) + ajustesDelta);
     bucket.ingresosNetos += netoVenta;
+
+    // Mapa de costo unitario original por línea de esta venta (para descontar devoluciones con el costo exacto)
+    const costoOriginalByKey = new Map<string, number>();
 
     const items = v.detalles || v.detalles_venta || [];
     for (const d of items) {
@@ -245,49 +337,169 @@ export function calcularRentabilidadAnual(params: {
         bucket.ingresosConfeccion += subtotal;
       }
 
-      // Prioridad para costo: 1) snapshot guardado en la venta, 2) variante actual, 3) ficha técnica
-      const ficha = d.variante_id && fichasMap ? fichasMap.get(d.variante_id) : undefined;
-      const costoUnit =
-        Number(d.costo_unitario) > 0
-          ? Number(d.costo_unitario)
-          : Number(varInfo?.variante.costo_unitario) > 0
-          ? Number(varInfo?.variante.costo_unitario)
-          : Number(ficha?.costo_variable_total) || 0;
-
-      if (costoUnit > 0 && cant > 0) {
+      const costoUnit = resolverCostoVariante(d.variante_id, d.costo_unitario);
+      const key = d.variante_id ? `id:${d.variante_id}` : `name:${d.nombre_producto}::${d.talla}`;
+      if (costoUnit > 0) {
+        costoOriginalByKey.set(key, costoUnit);
         bucket.costoVariable += costoUnit * cant;
         bucket.ingresosConCosto += subtotal;
         bucket.unidadesConCosto += cant;
       }
     }
+
+    // Aplicar devoluciones y prendas entregadas por cambio para que no quede utilidad ni unidades ficticias
+    for (const aj of ajustes) {
+      for (const dev of aj.items_devueltos || []) {
+        const cant = Number(dev.cantidad) || 0;
+        const sub = Number(dev.subtotal) || (Number(dev.valor_unitario) || 0) * cant;
+        if (cant <= 0) continue;
+
+        bucket.unidadesVendidas -= cant;
+        const varInfo = dev.variante_id ? varianteMap.get(dev.variante_id) : undefined;
+        if (varInfo?.producto.tipo_origen === 'reventa') {
+          bucket.ingresosReventa -= sub;
+        } else {
+          bucket.ingresosConfeccion -= sub;
+        }
+
+        const key = dev.variante_id ? `id:${dev.variante_id}` : `name:${dev.nombre_producto}::${dev.talla}`;
+        const costoUnit =
+          costoOriginalByKey.get(key) ?? resolverCostoVariante(dev.variante_id, null);
+
+        if (costoUnit > 0) {
+          bucket.costoVariable -= costoUnit * cant;
+          bucket.ingresosConCosto -= sub;
+          bucket.unidadesConCosto -= cant;
+        }
+      }
+
+      for (const ent of aj.items_entregados || []) {
+        const cant = Number(ent.cantidad) || 0;
+        const sub = Number(ent.subtotal) || (Number(ent.valor_unitario) || 0) * cant;
+        if (cant <= 0) continue;
+
+        bucket.unidadesVendidas += cant;
+        const varInfo = ent.variante_id ? varianteMap.get(ent.variante_id) : undefined;
+        if (varInfo?.producto.tipo_origen === 'reventa') {
+          bucket.ingresosReventa += sub;
+        } else {
+          bucket.ingresosConfeccion += sub;
+        }
+
+        const costoUnit = resolverCostoVariante(ent.variante_id, null);
+        if (costoUnit > 0) {
+          bucket.costoVariable += costoUnit * cant;
+          bucket.ingresosConCosto += sub;
+          bucket.unidadesConCosto += cant;
+        }
+      }
+    }
   }
 
-  let acumuladoNeto = 0;
+  // 2. Pedidos de confección por encargo (excluyendo anulados)
+  for (const p of pedidos) {
+    if (p.estado === 'anulado') continue;
+    const dFecha = new Date(p.created_at);
+    if (dFecha.getFullYear() !== anio) continue;
+    const bucket = buckets[dFecha.getMonth()];
+    if (!bucket) continue;
+
+    const totalPed = Math.max(0, Number(p.total) || 0);
+    const costoEst = Math.max(0, Number(p.costo_estimado) || 0);
+
+    bucket.ingresosNetos += totalPed;
+    bucket.ingresosPedidosConfeccion += totalPed;
+    bucket.ingresosConfeccion += totalPed;
+    bucket.unidadesVendidas += 1;
+
+    if (costoEst > 0) {
+      bucket.costoVariable += costoEst;
+      bucket.ingresosConCosto += totalPed;
+      bucket.unidadesConCosto += 1;
+    }
+  }
+
+  // 3. Gastos operativos menores de caja (excluyendo devoluciones/anulaciones)
+  for (const mov of movimientosCaja) {
+    if (mov.tipo !== 'egreso') continue;
+    if (esEgresoDevolucionCaja(mov.concepto)) continue;
+    const dFecha = new Date(mov.created_at);
+    if (dFecha.getFullYear() !== anio) continue;
+    const bucket = buckets[dFecha.getMonth()];
+    if (!bucket) continue;
+    bucket.gastosCajaOperativos += Math.max(0, Number(mov.monto) || 0);
+  }
+
+  // 4. Pérdidas totales / mermas de prendas dañadas
+  for (const rev of prendasPerdida) {
+    if (rev.estado !== 'perdida_total') continue;
+    const dFecha = new Date(rev.resuelto_at || rev.created_at);
+    if (dFecha.getFullYear() !== anio) continue;
+    const bucket = buckets[dFecha.getMonth()];
+    if (!bucket) continue;
+    const perdida = Math.max(0, Number(rev.costo_unitario) || 0) * Math.max(0, Number(rev.cantidad) || 0);
+    bucket.perdidasMerma += perdida;
+  }
+
+  let acumuladoNetoYtd = 0;
   let ingresosTotalesAnio = 0;
+  let ingresosPedidosAnio = 0;
   let ingresosConCostoAnio = 0;
   let costoVariableAnio = 0;
+  let gastosCajaOperativosAnio = 0;
+  let perdidasMermaAnio = 0;
   let unidadesTotalesAnio = 0;
   let unidadesConCostoAnio = 0;
+  let gastoFijoAnual = 0;
+  let gastoFijoYtd = 0;
+  let mesesTranscurridos = 0;
 
   for (const b of buckets) {
-    // Contribución marginal = Ingresos con costo conocido - Costo variable conocido
+    b.ingresosConCosto = Math.max(0, Math.round(b.ingresosConCosto));
+    b.costoVariable = Math.max(0, Math.round(b.costoVariable));
+    b.unidadesVendidas = Math.max(0, b.unidadesVendidas);
+    b.unidadesConCosto = Math.max(0, b.unidadesConCosto);
+    b.gastosCajaOperativos = Math.round(b.gastosCajaOperativos);
+    b.perdidasMerma = Math.round(b.perdidasMerma);
+
     b.contribucionMarginal = Math.round(b.ingresosConCosto - b.costoVariable);
-    b.utilidadNeta = Math.round(b.contribucionMarginal - b.gastoFijoMensual);
-    acumuladoNeto += b.utilidadNeta;
-    b.acumuladoNetoAnual = acumuladoNeto;
+    gastoFijoAnual += b.gastoFijoMensual;
+
+    if (!b.esMesFuturo) {
+      mesesTranscurridos += 1;
+      gastoFijoYtd += b.gastoFijoMensual;
+      b.utilidadNeta = Math.round(
+        b.contribucionMarginal - b.gastosCajaOperativos - b.perdidasMerma - b.gastoFijoMensual
+      );
+      acumuladoNetoYtd += b.utilidadNeta;
+      b.acumuladoNetoAnual = acumuladoNetoYtd;
+    } else {
+      b.utilidadNeta = 0;
+      b.acumuladoNetoAnual = acumuladoNetoYtd;
+    }
 
     ingresosTotalesAnio += b.ingresosNetos;
+    ingresosPedidosAnio += b.ingresosPedidosConfeccion;
     ingresosConCostoAnio += b.ingresosConCosto;
     costoVariableAnio += b.costoVariable;
+    gastosCajaOperativosAnio += b.gastosCajaOperativos;
+    perdidasMermaAnio += b.perdidasMerma;
     unidadesTotalesAnio += b.unidadesVendidas;
     unidadesConCostoAnio += b.unidadesConCosto;
   }
 
+  const gastoFijoMensualPromedio = Math.round(gastoFijoAnual / 12);
   const contribucionTotalAnio = Math.round(ingresosConCostoAnio - costoVariableAnio);
-  const utilidadNetaAnio = Math.round(contribucionTotalAnio - gastoFijoAnual);
+  const utilidadNetaYtd = Math.round(
+    contribucionTotalAnio - gastosCajaOperativosAnio - perdidasMermaAnio - gastoFijoYtd
+  );
+  const utilidadNetaAnio = Math.round(
+    contribucionTotalAnio - gastosCajaOperativosAnio - perdidasMermaAnio - gastoFijoAnual
+  );
+
   const coberturaCostosPct =
     ingresosTotalesAnio > 0
-      ? Math.round((ingresosConCostoAnio / ingresosTotalesAnio) * 100)
+      ? Math.min(100, Math.max(0, Math.round((ingresosConCostoAnio / ingresosTotalesAnio) * 100)))
       : 0;
 
   // Razón de margen de contribución (MCU % sobre ventas con costo)
@@ -299,12 +511,12 @@ export function calcularRentabilidadAnual(params: {
 
   const puntoEquilibrioMensualPesos =
     razonMargenContribucion > 0
-      ? Math.ceil(gastoFijoMensual / razonMargenContribucion)
+      ? Math.ceil(gastoFijoMensualPromedio / razonMargenContribucion)
       : null;
 
   const puntoEquilibrioMensualUnidades =
     margenContribucionPromedioUnit > 0
-      ? Math.ceil(gastoFijoMensual / margenContribucionPromedioUnit)
+      ? Math.ceil(gastoFijoMensualPromedio / margenContribucionPromedioUnit)
       : null;
 
   const puntoEquilibrioAnualPesos =
@@ -326,12 +538,18 @@ export function calcularRentabilidadAnual(params: {
 
   return {
     anio,
-    gastoFijoMensual,
+    mesesTranscurridos,
+    gastoFijoMensual: gastoFijoMensualPromedio,
+    gastoFijoYtd,
     gastoFijoAnual,
     ingresosTotalesAnio: Math.round(ingresosTotalesAnio),
+    ingresosPedidosAnio: Math.round(ingresosPedidosAnio),
     ingresosConCostoAnio: Math.round(ingresosConCostoAnio),
     costoVariableAnio: Math.round(costoVariableAnio),
     contribucionTotalAnio,
+    gastosCajaOperativosAnio,
+    perdidasMermaAnio,
+    utilidadNetaYtd,
     utilidadNetaAnio,
     unidadesTotalesAnio,
     unidadesConCostoAnio,
