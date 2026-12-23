@@ -79,6 +79,7 @@ export interface Venta {
   monto_transferencia?: number | null;
   cambio?: number | null;
   estado?: 'completada' | 'con_cambio' | 'devolucion_parcial' | 'devolucion_total' | 'anulada';
+  descuento_autorizado_por?: string | null;
   motivo_anulacion?: string | null;
   anulada_at?: string | null;
   anulada_por?: string | null;

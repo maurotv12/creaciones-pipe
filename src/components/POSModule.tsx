@@ -82,7 +82,14 @@ export const POSModule: React.FC<POSModuleProps> = ({
   const [clientesList, setClientesList] = useState<Cliente[]>([]);
   const [showClienteSuggestions, setShowClienteSuggestions] = useState(false);
   const [ventasEnEspera, setVentasEnEspera] = useState<
-    { id: string; createdAt: string; clienteNombre: string; cart: CartItem[] }[]
+    {
+      id: string;
+      createdAt: string;
+      clienteNombre: string;
+      clienteTelefono?: string;
+      etiqueta?: string;
+      cart: CartItem[];
+    }[]
   >([]);
   const [showPinDescuentoModal, setShowPinDescuentoModal] = useState(false);
   const [showQrScanner, setShowQrScanner] = useState(false);
@@ -150,7 +157,14 @@ export const POSModule: React.FC<POSModuleProps> = ({
   }, []);
 
   const persistPausedSales = (
-    next: { id: string; createdAt: string; clienteNombre: string; cart: CartItem[] }[]
+    next: {
+      id: string;
+      createdAt: string;
+      clienteNombre: string;
+      clienteTelefono?: string;
+      etiqueta?: string;
+      cart: CartItem[];
+    }[]
   ) => {
     setVentasEnEspera(next);
     try {
@@ -170,7 +184,9 @@ export const POSModule: React.FC<POSModuleProps> = ({
     const paused = {
       id: `${Date.now()}`,
       createdAt: new Date().toISOString(),
-      clienteNombre: etiqueta,
+      clienteNombre: clienteNombre.trim(),
+      clienteTelefono: clienteTelefono.trim(),
+      etiqueta,
       cart: [...cart],
     };
     persistPausedSales([paused, ...ventasEnEspera]);
@@ -187,8 +203,58 @@ export const POSModule: React.FC<POSModuleProps> = ({
         return;
       }
     }
-    setCart(target.cart);
+
+    // Refrescar precios, costos y stock vigente contra el catálogo actual
+    const varLookup = new Map<string, Variante>();
+    for (const p of productos) {
+      for (const v of p.variantes || []) {
+        varLookup.set(v.id, v);
+      }
+    }
+
+    const avisos: string[] = [];
+    const refreshedCart: CartItem[] = [];
+    for (const item of target.cart) {
+      const freshVar = varLookup.get(item.varianteId);
+      if (!freshVar || freshVar.stock <= 0) {
+        avisos.push(`• ${item.nombreProducto} (T.${item.talla}): sin stock disponible (removida).`);
+        continue;
+      }
+      const nextQty = Math.min(item.cantidad, freshVar.stock);
+      if (nextQty < item.cantidad) {
+        avisos.push(
+          `• ${item.nombreProducto} (T.${item.talla}): stock ajustado de ${item.cantidad} a ${nextQty}.`
+        );
+      }
+      if (freshVar.precio !== item.precio) {
+        avisos.push(
+          `• ${item.nombreProducto} (T.${item.talla}): precio actualizado a ${formatCurrency(freshVar.precio)}.`
+        );
+      }
+      refreshedCart.push({
+        ...item,
+        precio: freshVar.precio,
+        costoUnitario: Number(freshVar.costo_unitario) || item.costoUnitario || 0,
+        stockDisponible: freshVar.stock,
+        cantidad: nextQty,
+        descuento: Math.min(freshVar.precio, item.descuento || 0),
+      });
+    }
+
+    setCart(refreshedCart);
+    // Restaurar datos del cliente si fueron ingresados
+    if (target.etiqueta !== undefined) {
+      setClienteNombre(target.clienteNombre || '');
+      setClienteTelefono(target.clienteTelefono || '');
+    } else if (target.clienteNombre && !target.clienteNombre.startsWith('Cliente #')) {
+      setClienteNombre(target.clienteNombre);
+      setClienteTelefono(target.clienteTelefono || '');
+    }
     persistPausedSales(ventasEnEspera.filter((v) => v.id !== pausedId));
+
+    if (avisos.length > 0) {
+      alert(`La venta retomada se actualizó con el inventario y precios actuales:\n\n${avisos.join('\n')}`);
+    }
   };
 
   const loadData = async () => {
@@ -529,11 +595,25 @@ export const POSModule: React.FC<POSModuleProps> = ({
       alert('El monto en efectivo recibido es menor al total de la venta.');
       return;
     }
-    if (metodoPago === 'mixto' && totalRecibidoMixto < totalVenta) {
-      alert(
-        `En pago mixto la suma de Efectivo y Transferencia (${formatCurrency(totalRecibidoMixto)}) es menor al total de la venta (${formatCurrency(totalVenta)}).`
-      );
-      return;
+    if (metodoPago === 'mixto') {
+      if (numMixtoEfectivo <= 0 || numMixtoTransferencia <= 0) {
+        alert(
+          'En pago mixto tanto Efectivo como Transferencia deben ser mayores a $0. Si solo usas un método, selecciónalo directamente.'
+        );
+        return;
+      }
+      if (numMixtoTransferencia > totalVenta) {
+        alert(
+          `El monto por Transferencia (${formatCurrency(numMixtoTransferencia)}) no puede superar el total de la venta (${formatCurrency(totalVenta)}).`
+        );
+        return;
+      }
+      if (totalRecibidoMixto < totalVenta) {
+        alert(
+          `En pago mixto la suma de Efectivo y Transferencia (${formatCurrency(totalRecibidoMixto)}) es menor al total de la venta (${formatCurrency(totalVenta)}).`
+        );
+        return;
+      }
     }
 
     // Si es vendedor y aplicó descuento manual, exigir PIN de Administrador
@@ -549,27 +629,6 @@ export const POSModule: React.FC<POSModuleProps> = ({
     if (cart.length === 0 || !cajaDestino) return;
     setProcessingVenta(true);
     try {
-      // 0. Validación fresca de stock real en Supabase (evita sobreventa concurrente)
-      const varianteIds = cart.map((i) => i.varianteId);
-      const { data: freshVars, error: freshErr } = await supabase
-        .from('variantes')
-        .select('id, stock')
-        .in('id', varianteIds);
-
-      if (freshErr) throw freshErr;
-      const freshStockMap = new Map<string, number>();
-      (freshVars || []).forEach((v: any) => freshStockMap.set(v.id, Number(v.stock) || 0));
-
-      for (const item of cart) {
-        const stockReal = freshStockMap.get(item.varianteId) ?? item.stockDisponible;
-        if (stockReal < item.cantidad) {
-          alert(
-            `Stock insuficiente para ${item.nombreProducto} (Talla ${item.talla}). Disponible real en bodega: ${stockReal}.`
-          );
-          await loadData();
-          return;
-        }
-      }
       const efectivoFinal =
         metodoPago === 'efectivo'
           ? numMontoRecibido || totalVenta
@@ -589,104 +648,47 @@ export const POSModule: React.FC<POSModuleProps> = ({
             ? totalRecibidoMixto
             : totalVenta;
 
-      // 1. Crear registro de venta vinculado a la caja destino y vendedor asignado
-      const ventaPayload: any = {
-        sesion_caja_id: cajaDestino.id,
-        vendedor_id: vendedorAsignado?.id || null,
-        vendedor_nombre: vendedorAsignado?.nombre || currentUser?.nombre || null,
-        registrado_por_nombre: currentUser?.nombre || null,
-        cliente_nombre: clienteNombre.trim() || null,
-        cliente_telefono: clienteTelefono.trim() || null,
-        metodo_pago: metodoPago,
-        total: totalVenta,
-        monto_recibido: montoRecibidoFinal,
-        monto_efectivo: efectivoFinal,
-        monto_transferencia: transferenciaFinal,
-        cambio: cambio,
-        estado: 'completada',
-      };
-
-      let { data: ventaData, error: ventaError } = await supabase
-        .from('ventas')
-        .insert(ventaPayload)
-        .select()
-        .single();
-
-      // Fallback si faltan columnas nuevas aún en Supabase
-      if (
-        ventaError &&
-        (ventaError.message?.includes('estado') ||
-          ventaError.message?.includes('vendedor_id') ||
-          ventaError.message?.includes('monto_efectivo') ||
-          ventaError.message?.includes('monto_transferencia') ||
-          ventaError.code === 'PGRST204')
-      ) {
-        delete ventaPayload.estado;
-        delete ventaPayload.vendedor_id;
-        delete ventaPayload.vendedor_nombre;
-        delete ventaPayload.registrado_por_nombre;
-        delete ventaPayload.monto_efectivo;
-        delete ventaPayload.monto_transferencia;
-        const retry = await supabase.from('ventas').insert(ventaPayload).select().single();
-        ventaData = retry.data;
-        ventaError = retry.error;
-      }
-
-      if (ventaError) throw ventaError;
-
-      // 2. Insertar detalles de la venta
       const detalles = cart.map((item) => {
         const descUnitario = Math.min(item.precio, Math.max(0, item.descuento || 0));
         return {
-          venta_id: ventaData.id,
           variante_id: item.varianteId,
+          producto_id: item.productoId,
           nombre_producto: `${item.nombreProducto} (${item.colegioNombre})`,
           talla: item.talla,
           cantidad: item.cantidad,
           precio_unitario: item.precio,
-          costo_unitario: item.costoUnitario || 0,
           descuento: descUnitario,
           subtotal: Math.max(0, item.precio - descUnitario) * item.cantidad,
         };
       });
 
-      let { error: detError } = await supabase.from('detalles_venta').insert(detalles);
-      // Fallback si faltan columnas nuevas aún en la base de datos de Supabase
-      if (
-        detError &&
-        (detError.message?.includes('descuento') ||
-          detError.message?.includes('costo_unitario') ||
-          detError.code === 'PGRST204')
-      ) {
-        const detallesBase = detalles.map(({ descuento: _d, costo_unitario: _c, ...rest }) => rest);
-        const retry = await supabase.from('detalles_venta').insert(detallesBase);
-        detError = retry.error;
-      }
-      if (detError) throw detError;
+      // Registrar venta atómicamente en servidor (transacción RPC + bloqueo de stock + Kardex)
+      const res = await fetch('/api/pos/venta', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sesion_caja_id: cajaDestino.id,
+          vendedor_id: vendedorAsignado?.id || null,
+          vendedor_nombre: vendedorAsignado?.nombre || currentUser?.nombre || null,
+          cliente_nombre: clienteNombre.trim() || null,
+          cliente_telefono: clienteTelefono.trim() || null,
+          metodo_pago: metodoPago,
+          monto_recibido: montoRecibidoFinal,
+          monto_efectivo: efectivoFinal,
+          monto_transferencia: transferenciaFinal,
+          detalles,
+        }),
+      });
 
-      // 3. Descontar stock real de cada variante en la base de datos y registrar en Kardex
-      for (const item of cart) {
-        const stockActualReal = freshStockMap.get(item.varianteId) ?? item.stockDisponible;
-        const nuevoStock = Math.max(0, stockActualReal - item.cantidad);
-        await supabase
-          .from('variantes')
-          .update({ stock: nuevoStock })
-          .eq('id', item.varianteId);
-
-        await registrarMovimientoInventario({
-          varianteId: item.varianteId,
-          productoId: item.productoId,
-          productoNombre: `${item.nombreProducto} (${item.colegioNombre})`,
-          talla: item.talla,
-          tipo: 'salida_venta',
-          cantidad: -item.cantidad,
-          stockAnterior: stockActualReal,
-          stockNuevo: nuevoStock,
-          motivo: `Venta POS ${formatNumeroVenta(ventaData.numero_venta, ventaData.id)}`,
-          usuarioId: vendedorAsignado?.id || currentUser?.id,
-          usuarioNombre: vendedorAsignado?.nombre || currentUser?.nombre || 'Cajero',
-        });
+      const json = await res.json();
+      if (!res.ok || !json.venta) {
+        if (res.status === 409) {
+          await loadData();
+        }
+        throw new Error(json.error || 'No se pudo registrar la venta.');
       }
+
+      const ventaData = json.venta;
 
       // Actualizar directorio de clientes frecuentes en segundo plano
       if (clienteNombre.trim() || clienteTelefono.trim()) {
@@ -695,12 +697,12 @@ export const POSModule: React.FC<POSModuleProps> = ({
         );
       }
 
-      // 4. Preparar ticket para impresión y WhatsApp
+      // Preparar ticket para impresión y WhatsApp
       setTicketParaImprimir({
         tipo: 'venta',
         ventaId: ventaData.id,
         numeroVenta: ventaData.numero_venta,
-        fecha: new Date().toISOString(),
+        fecha: ventaData.created_at || new Date().toISOString(),
         clienteNombre: clienteNombre || undefined,
         clienteTelefono: clienteTelefono || undefined,
         vendedorNombre: vendedorAsignado?.nombre || undefined,
@@ -1110,7 +1112,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
                         title="Retomar esta venta"
                       >
                         <PlayCircle className="w-3.5 h-3.5 text-emerald-600" />
-                        <span className="max-w-[130px] truncate">{vs.clienteNombre}</span>
+                        <span className="max-w-[130px] truncate">{vs.etiqueta || vs.clienteNombre}</span>
                       </button>
                       <button
                         type="button"
@@ -1537,7 +1539,11 @@ export const POSModule: React.FC<POSModuleProps> = ({
                       <span className="font-semibold">Total recibido (Efectivo + Transf.):</span>
                       <span className="font-black text-slate-900">{formatCurrency(totalRecibidoMixto)}</span>
                     </div>
-                    {faltanteMixto > 0 ? (
+                    {numMixtoTransferencia > totalVenta ? (
+                      <div className="flex justify-between items-center text-rose-600">
+                        <span className="font-bold">⚠️ La transferencia supera el total de la venta.</span>
+                      </div>
+                    ) : faltanteMixto > 0 ? (
                       <div className="flex justify-between items-center text-rose-600">
                         <span className="font-bold">Falta por cubrir:</span>
                         <span className="font-black">{formatCurrency(faltanteMixto)}</span>

@@ -50,12 +50,14 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
   const [montoAperturaInput, setMontoAperturaInput] = useState('50000');
 
   const [showGastoModal, setShowGastoModal] = useState(false);
+  const [tipoMovimientoModal, setTipoMovimientoModal] = useState<'egreso' | 'ingreso'>('egreso');
   const [conceptoGasto, setConceptoGasto] = useState('');
   const [montoGasto, setMontoGasto] = useState('');
 
   const [showCerrarCajaModal, setShowCerrarCajaModal] = useState(false);
   const [efectivoContadoInput, setEfectivoContadoInput] = useState('');
   const [observacionesCierre, setObservacionesCierre] = useState('');
+  const [closingCaja, setClosingCaja] = useState(false);
 
   // Historial de turnos y monitor en vivo Admin
   const [historialSesiones, setHistorialSesiones] = useState<SesionCaja[]>([]);
@@ -111,14 +113,18 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
         const aj = ajustesAll.filter((a) => a.sesion_caja_id === caja.id);
 
         const ventasEfectivo = ven.reduce((s, v) => s + getDesglosePagoVenta(v).efectivo, 0);
-        const ventasTransferencia =
-          ven.reduce((s, v) => s + getDesglosePagoVenta(v).transferencia, 0) +
-          aj
-            .filter((x) => x.metodo_pago === 'transferencia')
-            .reduce((s, x) => s + (Number(x.diferencia_monto) || 0), 0);
         const abonosEfectivo = abo
           .filter((a) => a.metodo_pago === 'efectivo')
           .reduce((s, a) => s + a.monto, 0);
+        const abonosTransferencia = abo
+          .filter((a) => a.metodo_pago === 'transferencia')
+          .reduce((s, a) => s + a.monto, 0);
+        const ventasTransferencia =
+          ven.reduce((s, v) => s + getDesglosePagoVenta(v).transferencia, 0) +
+          abonosTransferencia +
+          aj
+            .filter((x) => x.metodo_pago === 'transferencia')
+            .reduce((s, x) => s + (Number(x.diferencia_monto) || 0), 0);
         const ingresosExtra = mov
           .filter((m) => m.tipo === 'ingreso')
           .reduce((s, m) => s + m.monto, 0);
@@ -247,21 +253,21 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
     }
   };
 
-  // Registrar Gasto / Egreso menor
+  // Registrar Movimiento de Efectivo (Egreso / Gasto o Ingreso / Sencillo)
   const handleRegistrarGasto = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sesionActiva) return;
     const monto = parseFloat(montoGasto) || 0;
 
     if (!conceptoGasto.trim() || monto <= 0) {
-      alert('Ingresa el motivo del gasto y un valor válido.');
+      alert('Ingresa el concepto y un valor válido mayor a $0.');
       return;
     }
 
     try {
       const { error } = await supabase.from('movimientos_caja').insert({
         sesion_id: sesionActiva.id,
-        tipo: 'egreso',
+        tipo: tipoMovimientoModal,
         concepto: conceptoGasto.trim(),
         monto: monto,
       });
@@ -272,14 +278,76 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
       setShowGastoModal(false);
       loadDatosSesion(sesionActiva.id);
     } catch (err: any) {
-      alert('Error registrando gasto: ' + err.message);
+      alert('Error registrando movimiento: ' + err.message);
     }
   };
 
-  // Cerrar Caja / Arqueo
+  // Calcular totales frescos de una sesión desde Supabase (usado en cierre y reimpresión histórica)
+  const fetchResumenFrescoSesion = async (sesion: SesionCaja) => {
+    const [venRes, aboRes, movRes] = await Promise.all([
+      supabase.from('ventas').select('*').eq('sesion_caja_id', sesion.id),
+      supabase.from('abonos').select('*').eq('sesion_caja_id', sesion.id),
+      supabase.from('movimientos_caja').select('*').eq('sesion_id', sesion.id),
+    ]);
+
+    const venValidas = ((venRes.data as Venta[]) || []).filter((v) => v.estado !== 'anulada');
+    const aboList = (aboRes.data as Abono[]) || [];
+    const movList = (movRes.data as MovimientoCaja[]) || [];
+
+    const ventasEfec = venValidas.reduce((acc, v) => acc + getDesglosePagoVenta(v).efectivo, 0);
+    const abonosEfec = aboList
+      .filter((a) => a.metodo_pago === 'efectivo')
+      .reduce((acc, a) => acc + a.monto, 0);
+    const ingresosExt = movList
+      .filter((m) => m.tipo === 'ingreso')
+      .reduce((acc, m) => acc + m.monto, 0);
+    const egresosTot = movList
+      .filter((m) => m.tipo === 'egreso')
+      .reduce((acc, m) => acc + m.monto, 0);
+    const esperado = sesion.monto_apertura + ventasEfec + abonosEfec + ingresosExt - egresosTot;
+
+    return {
+      ventasEfectivo: ventasEfec,
+      abonosEfectivo: abonosEfec,
+      ingresosExtra: ingresosExt,
+      egresos: egresosTot,
+      efectivoEsperado: esperado,
+    };
+  };
+
+  // Reimprimir ticket completo de un cierre histórico
+  const handleReimprimirCierre = async (ses: SesionCaja) => {
+    try {
+      const fresco = await fetchResumenFrescoSesion(ses);
+      setTicketParaImprimir({
+        tipo: 'cierre_caja',
+        fecha: ses.fecha_cierre || ses.fecha_apertura,
+        vendedorNombre: ses.usuario_nombre || undefined,
+        montoApertura: ses.monto_apertura,
+        totalVentasEfectivo: fresco.ventasEfectivo + fresco.ingresosExtra,
+        totalAbonosEfectivo: fresco.abonosEfectivo,
+        totalEgresos: fresco.egresos,
+        efectivoEsperado: ses.monto_esperado ?? fresco.efectivoEsperado,
+        efectivoContado: ses.monto_cierre || 0,
+        diferencia: ses.diferencia || 0,
+      });
+    } catch {
+      setTicketParaImprimir({
+        tipo: 'cierre_caja',
+        fecha: ses.fecha_cierre || ses.fecha_apertura,
+        vendedorNombre: ses.usuario_nombre || undefined,
+        montoApertura: ses.monto_apertura,
+        efectivoEsperado: ses.monto_esperado || 0,
+        efectivoContado: ses.monto_cierre || 0,
+        diferencia: ses.diferencia || 0,
+      });
+    }
+  };
+
+  // Cerrar Caja / Arqueo (refrescando ventas/abonos recientes antes de cerrar)
   const handleCerrarCaja = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sesionActiva) return;
+    if (!sesionActiva || closingCaja) return;
     const contado = parseFloat(efectivoContadoInput);
 
     if (isNaN(contado) || contado < 0) {
@@ -287,14 +355,16 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
       return;
     }
 
-    const diferencia = contado - efectivoEsperadoEnCaja;
-
+    setClosingCaja(true);
     try {
+      const fresco = await fetchResumenFrescoSesion(sesionActiva);
+      const diferencia = contado - fresco.efectivoEsperado;
+
       const { error } = await supabase
         .from('sesiones_caja')
         .update({
           monto_cierre: contado,
-          monto_esperado: efectivoEsperadoEnCaja,
+          monto_esperado: fresco.efectivoEsperado,
           diferencia: diferencia,
           observaciones: observacionesCierre.trim() || null,
           fecha_cierre: new Date().toISOString(),
@@ -310,10 +380,10 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
         fecha: new Date().toISOString(),
         vendedorNombre: sesionActiva.usuario_nombre || currentUser?.nombre,
         montoApertura: sesionActiva.monto_apertura,
-        totalVentasEfectivo: totalVentasEfectivo + totalIngresosExtra,
-        totalAbonosEfectivo,
-        totalEgresos,
-        efectivoEsperado: efectivoEsperadoEnCaja,
+        totalVentasEfectivo: fresco.ventasEfectivo + fresco.ingresosExtra,
+        totalAbonosEfectivo: fresco.abonosEfectivo,
+        totalEgresos: fresco.egresos,
+        efectivoEsperado: fresco.efectivoEsperado,
         efectivoContado: contado,
         diferencia: diferencia,
       });
@@ -325,32 +395,34 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
       loadHistorial();
     } catch (err: any) {
       alert('Error al cerrar caja: ' + err.message);
+    } finally {
+      setClosingCaja(false);
     }
   };
 
-  // Cerrar caja de otro empleado (Solo Admin)
+  // Cerrar caja de otro empleado (Solo Admin, refrescando datos recientes)
   const handleConfirmarCierreAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isAdmin || !cajaParaCerrarAdmin) return;
+    if (!isAdmin || !cajaParaCerrarAdmin || closingCaja) return;
     const contado = parseFloat(contadoAdminInput);
     if (isNaN(contado) || contado < 0) {
       alert('Ingresa el valor de efectivo contado físicamente.');
       return;
     }
 
-    const resCaja = resumenCajasAbiertas[cajaParaCerrarAdmin.id];
-    const esperado = resCaja ? resCaja.efectivoEsperado : cajaParaCerrarAdmin.monto_apertura;
-    const diferencia = contado - esperado;
-    const notaAdmin = `Cierre administrativo por ${currentUser?.nombre || 'Admin'}${
-      obsAdminCierre.trim() ? `: ${obsAdminCierre.trim()}` : ''
-    }`;
-
+    setClosingCaja(true);
     try {
+      const fresco = await fetchResumenFrescoSesion(cajaParaCerrarAdmin);
+      const diferencia = contado - fresco.efectivoEsperado;
+      const notaAdmin = `Cierre administrativo por ${currentUser?.nombre || 'Admin'}${
+        obsAdminCierre.trim() ? `: ${obsAdminCierre.trim()}` : ''
+      }`;
+
       const { error } = await supabase
         .from('sesiones_caja')
         .update({
           monto_cierre: contado,
-          monto_esperado: esperado,
+          monto_esperado: fresco.efectivoEsperado,
           diferencia,
           observaciones: notaAdmin,
           fecha_cierre: new Date().toISOString(),
@@ -365,10 +437,10 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
         fecha: new Date().toISOString(),
         vendedorNombre: cajaParaCerrarAdmin.usuario_nombre || 'Vendedor',
         montoApertura: cajaParaCerrarAdmin.monto_apertura,
-        totalVentasEfectivo: (resCaja?.ventasEfectivo || 0) + (resCaja?.ingresosExtra || 0),
-        totalAbonosEfectivo: resCaja?.abonosEfectivo || 0,
-        totalEgresos: resCaja?.egresos || 0,
-        efectivoEsperado: esperado,
+        totalVentasEfectivo: fresco.ventasEfectivo + fresco.ingresosExtra,
+        totalAbonosEfectivo: fresco.abonosEfectivo,
+        totalEgresos: fresco.egresos,
+        efectivoEsperado: fresco.efectivoEsperado,
         efectivoContado: contado,
         diferencia,
       });
@@ -380,6 +452,8 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
       loadHistorial();
     } catch (err: any) {
       alert('Error al cerrar caja del empleado: ' + err.message);
+    } finally {
+      setClosingCaja(false);
     }
   };
 
@@ -404,9 +478,27 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
-                onClick={() => setShowGastoModal(true)}
+                onClick={() => {
+                  setTipoMovimientoModal('ingreso');
+                  setConceptoGasto('');
+                  setMontoGasto('');
+                  setShowGastoModal(true);
+                }}
+                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold transition-colors border border-emerald-200"
+              >
+                <ArrowUpRight className="w-4 h-4" />
+                <span>Ingresar Efectivo</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  setTipoMovimientoModal('egreso');
+                  setConceptoGasto('');
+                  setMontoGasto('');
+                  setShowGastoModal(true);
+                }}
                 className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold transition-colors border border-rose-200"
               >
                 <ArrowDownLeft className="w-4 h-4" />
@@ -673,16 +765,7 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
                     </td>
                     <td className="py-2.5 px-3 text-right">
                       <button
-                        onClick={() =>
-                          setTicketParaImprimir({
-                            tipo: 'cierre_caja',
-                            fecha: ses.fecha_cierre || ses.fecha_apertura,
-                            montoApertura: ses.monto_apertura,
-                            efectivoEsperado: ses.monto_esperado || 0,
-                            efectivoContado: ses.monto_cierre || 0,
-                            diferencia: ses.diferencia || 0,
-                          })
-                        }
+                        onClick={() => handleReimprimirCierre(ses)}
                         className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg"
                         title="Ver / Imprimir Ticket de Cierre"
                       >
@@ -738,12 +821,45 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
         </div>
       )}
 
-      {/* MODAL: REGISTRAR GASTO */}
+      {/* MODAL: REGISTRAR MOVIMIENTO DE EFECTIVO (GASTO / INGRESO) */}
       {showGastoModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
           <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full p-6 border border-slate-200">
-            <h3 className="text-base font-bold text-slate-900 mb-1">Registrar Salida de Efectivo</h3>
-            <p className="text-xs text-slate-500 mb-4">Anota cualquier gasto menor sacado de la caja.</p>
+            <h3 className="text-base font-bold text-slate-900 mb-1">
+              {tipoMovimientoModal === 'egreso'
+                ? 'Registrar Salida de Efectivo'
+                : 'Registrar Ingreso de Efectivo'}
+            </h3>
+            <p className="text-xs text-slate-500 mb-4">
+              {tipoMovimientoModal === 'egreso'
+                ? 'Anota cualquier gasto menor sacado de la caja.'
+                : 'Registra dinero adicional ingresado a la gaveta (ej. sencillo para vueltos o refuerzo de base).'}
+            </p>
+
+            <div className="grid grid-cols-2 gap-2 mb-3 bg-slate-100 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setTipoMovimientoModal('egreso')}
+                className={`py-1.5 rounded-lg text-xs font-bold transition-all ${
+                  tipoMovimientoModal === 'egreso'
+                    ? 'bg-rose-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Salida / Gasto (-)
+              </button>
+              <button
+                type="button"
+                onClick={() => setTipoMovimientoModal('ingreso')}
+                className={`py-1.5 rounded-lg text-xs font-bold transition-all ${
+                  tipoMovimientoModal === 'ingreso'
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Ingreso / Sencillo (+)
+              </button>
+            </div>
 
             <form onSubmit={handleRegistrarGasto} className="space-y-3">
               <div>
@@ -753,24 +869,29 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
                 <input
                   type="text"
                   required
-                  placeholder="Ej: Compra de hilos, almuerzo..."
+                  placeholder={
+                    tipoMovimientoModal === 'egreso'
+                      ? 'Ej: Compra de hilos, almuerzo...'
+                      : 'Ej: Sencillo para vueltos, refuerzo de base...'
+                  }
                   value={conceptoGasto}
                   onChange={(e) => setConceptoGasto(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-rose-500"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900 focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                  Monto Sacado ($):
+                  {tipoMovimientoModal === 'egreso' ? 'Monto Sacado ($):' : 'Monto Ingresado ($):'}
                 </label>
                 <input
                   type="number"
                   required
+                  min="1"
                   placeholder="Ej: 15000"
                   value={montoGasto}
                   onChange={(e) => setMontoGasto(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-rose-500"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 focus:ring-2 focus:ring-blue-500"
                 />
               </div>
 
@@ -784,9 +905,13 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold shadow-md shadow-rose-500/20"
+                  className={`flex-1 py-2.5 text-white rounded-xl text-xs font-bold shadow-md ${
+                    tipoMovimientoModal === 'egreso'
+                      ? 'bg-rose-600 hover:bg-rose-700 shadow-rose-500/20'
+                      : 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-500/20'
+                  }`}
                 >
-                  Registrar Salida
+                  {tipoMovimientoModal === 'egreso' ? 'Registrar Salida' : 'Registrar Ingreso'}
                 </button>
               </div>
             </form>
@@ -869,9 +994,10 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-md"
+                  disabled={closingCaja}
+                  className="flex-1 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold shadow-md disabled:opacity-50"
                 >
-                  Confirmar y Cerrar Turno
+                  {closingCaja ? 'Cerrando...' : 'Confirmar y Cerrar Turno'}
                 </button>
               </div>
             </form>
@@ -931,9 +1057,10 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold"
+                  disabled={closingCaja}
+                  className="flex-1 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold disabled:opacity-50"
                 >
-                  Confirmar Cierre Admin
+                  {closingCaja ? 'Cerrando...' : 'Confirmar Cierre Admin'}
                 </button>
               </div>
             </form>

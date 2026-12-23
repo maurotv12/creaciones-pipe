@@ -494,4 +494,181 @@ ALTER TABLE fichas_tecnicas ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ficha_tecnica_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE gastos_fijos ENABLE ROW LEVEL SECURITY;
 
+-- ==========================================================
+-- 22. POS TRANSACCIONAL ATÓMICO Y AUDITORÍA DE DESCUENTOS
+-- Agrega columna de auditoría de descuento autorizado por PIN
+-- y función RPC ACID `registrar_venta_pos` con bloqueo FOR UPDATE en variantes.
+-- ==========================================================
+ALTER TABLE ventas ADD COLUMN IF NOT EXISTS descuento_autorizado_por TEXT;
+
+CREATE OR REPLACE FUNCTION registrar_venta_pos(
+    p_venta JSONB,
+    p_detalles JSONB,
+    p_usuario_id UUID DEFAULT NULL,
+    p_usuario_nombre TEXT DEFAULT 'Cajero'
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_venta ventas%ROWTYPE;
+    v_item JSONB;
+    v_var RECORD;
+    v_var_id UUID;
+    v_cant INT;
+    v_precio NUMERIC(12, 2);
+    v_desc NUMERIC(12, 2);
+    v_subtotal NUMERIC(12, 2);
+    v_nuevo_stock INT;
+    v_num_fmt TEXT;
+BEGIN
+    IF p_detalles IS NULL OR jsonb_typeof(p_detalles) <> 'array' OR jsonb_array_length(p_detalles) = 0 THEN
+        RAISE EXCEPTION 'La venta debe contener al menos una prenda.';
+    END IF;
+
+    -- 1. Bloquear y validar stock real de cada variante antes de insertar nada
+    FOR v_item IN SELECT * FROM jsonb_array_elements(p_detalles)
+    LOOP
+        v_var_id := (v_item->>'variante_id')::UUID;
+        v_cant := COALESCE((v_item->>'cantidad')::INT, 0);
+        IF v_cant <= 0 THEN
+            RAISE EXCEPTION 'Cantidad inválida para %', COALESCE(v_item->>'nombre_producto', 'prenda');
+        END IF;
+
+        SELECT id, producto_id, stock, costo_unitario
+        INTO v_var
+        FROM variantes
+        WHERE id = v_var_id
+        FOR UPDATE;
+
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'No se encontró la talla seleccionada en inventario.';
+        END IF;
+
+        IF v_var.stock < v_cant THEN
+            RAISE EXCEPTION 'Stock insuficiente para % (Talla %). Disponible real en bodega: %.',
+                COALESCE(v_item->>'nombre_producto', 'prenda'),
+                COALESCE(v_item->>'talla', ''),
+                v_var.stock;
+        END IF;
+    END LOOP;
+
+    -- 2. Insertar cabecera de venta
+    INSERT INTO ventas (
+        sesion_caja_id,
+        vendedor_id,
+        vendedor_nombre,
+        registrado_por_nombre,
+        cliente_nombre,
+        cliente_telefono,
+        metodo_pago,
+        total,
+        monto_recibido,
+        monto_efectivo,
+        monto_transferencia,
+        cambio,
+        estado,
+        descuento_autorizado_por
+    ) VALUES (
+        NULLIF(p_venta->>'sesion_caja_id', '')::UUID,
+        NULLIF(p_venta->>'vendedor_id', '')::UUID,
+        NULLIF(p_venta->>'vendedor_nombre', ''),
+        NULLIF(p_venta->>'registrado_por_nombre', ''),
+        NULLIF(p_venta->>'cliente_nombre', ''),
+        NULLIF(p_venta->>'cliente_telefono', ''),
+        p_venta->>'metodo_pago',
+        COALESCE((p_venta->>'total')::NUMERIC(12, 2), 0),
+        COALESCE((p_venta->>'monto_recibido')::NUMERIC(12, 2), 0),
+        COALESCE((p_venta->>'monto_efectivo')::NUMERIC(12, 2), 0),
+        COALESCE((p_venta->>'monto_transferencia')::NUMERIC(12, 2), 0),
+        COALESCE((p_venta->>'cambio')::NUMERIC(12, 2), 0),
+        COALESCE(NULLIF(p_venta->>'estado', ''), 'completada'),
+        NULLIF(p_venta->>'descuento_autorizado_por', '')
+    )
+    RETURNING * INTO v_venta;
+
+    v_num_fmt := '#' || LPAD(COALESCE(v_venta.numero_venta::TEXT, SUBSTRING(v_venta.id::TEXT, 1, 6)), 4, '0');
+
+    -- 3. Insertar detalles, descontar stock y registrar Kardex dentro de la misma transacción
+    FOR v_item IN SELECT * FROM jsonb_array_elements(p_detalles)
+    LOOP
+        v_var_id := (v_item->>'variante_id')::UUID;
+        v_cant := (v_item->>'cantidad')::INT;
+        v_precio := COALESCE((v_item->>'precio_unitario')::NUMERIC(12, 2), 0);
+        v_desc := LEAST(v_precio, GREATEST(0, COALESCE((v_item->>'descuento')::NUMERIC(12, 2), 0)));
+        v_subtotal := GREATEST(0, v_precio - v_desc) * v_cant;
+
+        SELECT id, producto_id, stock, costo_unitario
+        INTO v_var
+        FROM variantes
+        WHERE id = v_var_id
+        FOR UPDATE;
+
+        v_nuevo_stock := GREATEST(0, v_var.stock - v_cant);
+
+        INSERT INTO detalles_venta (
+            venta_id,
+            variante_id,
+            nombre_producto,
+            talla,
+            cantidad,
+            precio_unitario,
+            costo_unitario,
+            descuento,
+            subtotal
+        ) VALUES (
+            v_venta.id,
+            v_var_id,
+            COALESCE(v_item->>'nombre_producto', 'Prenda'),
+            COALESCE(v_item->>'talla', ''),
+            v_cant,
+            v_precio,
+            COALESCE(v_var.costo_unitario, 0),
+            v_desc,
+            v_subtotal
+        );
+
+        UPDATE variantes
+        SET stock = v_nuevo_stock
+        WHERE id = v_var_id;
+
+        INSERT INTO movimientos_inventario (
+            variante_id,
+            producto_id,
+            producto_nombre,
+            talla,
+            tipo,
+            cantidad,
+            stock_anterior,
+            stock_nuevo,
+            motivo,
+            usuario_id,
+            usuario_nombre
+        ) VALUES (
+            v_var_id,
+            v_var.producto_id,
+            COALESCE(v_item->>'nombre_producto', 'Prenda'),
+            COALESCE(v_item->>'talla', ''),
+            'salida_venta',
+            -v_cant,
+            v_var.stock,
+            v_nuevo_stock,
+            'Venta POS ' || v_num_fmt,
+            p_usuario_id,
+            COALESCE(NULLIF(p_usuario_nombre, ''), 'Cajero')
+        );
+    END LOOP;
+
+    RETURN to_jsonb(v_venta);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION registrar_venta_pos(JSONB, JSONB, UUID, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION registrar_venta_pos(JSONB, JSONB, UUID, TEXT) FROM anon;
+REVOKE ALL ON FUNCTION registrar_venta_pos(JSONB, JSONB, UUID, TEXT) FROM authenticated;
+GRANT EXECUTE ON FUNCTION registrar_venta_pos(JSONB, JSONB, UUID, TEXT) TO service_role;
+
+
 

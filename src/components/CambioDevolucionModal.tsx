@@ -167,10 +167,14 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
     return Math.max(0, Math.floor(diffMs / (1000 * 60 * 60 * 24)));
   }, [venta.created_at]);
 
-  // Inicializar ítems de la venta descontando unidades ya devueltas/cambiadas en ajustes previos
+  // Inicializar ítems disponibles para devolver/cambiar:
+  // incluye tanto prendas originales (detalles_venta) como prendas entregadas en cambios previos (items_entregados),
+  // descontando todas las unidades ya devueltas anteriormente.
   useEffect(() => {
-    const detalles = venta.detalles_venta || [];
-    const ajustesPrevios = venta.ajustes_venta || [];
+    const detalles = venta.detalles_venta || venta.detalles || [];
+    const ajustesPrevios = [...(venta.ajustes_venta || [])].sort(
+      (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    );
 
     const yaDevueltoMap = new Map<string, number>();
     for (const aj of ajustesPrevios) {
@@ -182,27 +186,59 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
       }
     }
 
-    // Mapeo producto_id por variante cuando sea necesario
-    const initialReturns: ReturnSelection[] = detalles.map((det) => {
-      const key = det.variante_id
-        ? `id:${det.variante_id}`
-        : `name:${det.nombre_producto}::${det.talla}`;
-      const yaDevuelto = yaDevueltoMap.get(key) || 0;
-      const disponible = Math.max(0, det.cantidad - yaDevuelto);
-      // Descontar del pool para evitar doble resta si hubiese líneas repetidas
-      yaDevueltoMap.set(key, Math.max(0, yaDevuelto - det.cantidad));
+    const poolItems: {
+      detalleId: string;
+      varianteId: string | null;
+      productoId: string | null;
+      nombreProducto: string;
+      talla: string;
+      cantidadComprada: number;
+      valorUnitario: number;
+    }[] = detalles.map((det) => ({
+      detalleId: det.id,
+      varianteId: det.variante_id || null,
+      productoId: null,
+      nombreProducto: det.nombre_producto,
+      talla: det.talla,
+      cantidadComprada: det.cantidad,
+      valorUnitario: Math.round(det.subtotal / Math.max(1, det.cantidad)),
+    }));
 
-      const valorUnitario = Math.round(det.subtotal / Math.max(1, det.cantidad));
+    // Agregar prendas entregadas en cambios previos para soportar cambios encadenados
+    ajustesPrevios.forEach((aj, ajIdx) => {
+      (aj.items_entregados || []).forEach((ent, entIdx) => {
+        if ((ent.cantidad || 0) <= 0) return;
+        poolItems.push({
+          detalleId: `cambio-${aj.id || ajIdx}-${entIdx}`,
+          varianteId: ent.variante_id || null,
+          productoId: ent.producto_id || null,
+          nombreProducto: ent.nombre_producto,
+          talla: ent.talla,
+          cantidadComprada: ent.cantidad,
+          valorUnitario: Math.round(
+            ent.valor_unitario || ent.subtotal / Math.max(1, ent.cantidad)
+          ),
+        });
+      });
+    });
+
+    const initialReturns: ReturnSelection[] = poolItems.map((entry) => {
+      const key = entry.varianteId
+        ? `id:${entry.varianteId}`
+        : `name:${entry.nombreProducto}::${entry.talla}`;
+      const yaDevuelto = yaDevueltoMap.get(key) || 0;
+      const disponible = Math.max(0, entry.cantidadComprada - yaDevuelto);
+      yaDevueltoMap.set(key, Math.max(0, yaDevuelto - entry.cantidadComprada));
 
       return {
-        detalleId: det.id,
-        varianteId: det.variante_id || null,
-        productoId: null,
-        nombreProducto: det.nombre_producto,
-        talla: det.talla,
-        cantidadComprada: det.cantidad,
+        detalleId: entry.detalleId,
+        varianteId: entry.varianteId,
+        productoId: entry.productoId,
+        nombreProducto: entry.nombreProducto,
+        talla: entry.talla,
+        cantidadComprada: entry.cantidadComprada,
         cantidadDisponible: disponible,
-        valorUnitario,
+        valorUnitario: entry.valorUnitario,
         cantidad: 0,
         condicion: 'buen_estado',
       };
@@ -420,11 +456,17 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
         return;
       }
 
-      // 2. Verificar stock real actual para prendas nuevas (si es cambio)
-      const replacementFreshMap = new Map<
-        string,
-        { stock: number; producto_id: string }
-      >();
+      // 2. Verificar stock real actual para prendas nuevas (considerando reingresos en buen estado de la misma variante)
+      const returnedGoodByVar = new Map<string, number>();
+      for (const ret of selectedReturns) {
+        if (ret.condicion === 'buen_estado' && ret.varianteId) {
+          returnedGoodByVar.set(
+            ret.varianteId,
+            (returnedGoodByVar.get(ret.varianteId) || 0) + ret.cantidad
+          );
+        }
+      }
+
       if (modo === 'cambio') {
         for (const rep of replacementItems) {
           const { data: varRow, error: varErr } = await supabase
@@ -438,15 +480,13 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
               `No se pudo verificar el stock de ${rep.nombreProducto} (Talla ${rep.talla}).`
             );
           }
-          if ((varRow.stock || 0) < rep.cantidad) {
+          const stockEfectivo =
+            (varRow.stock || 0) + (returnedGoodByVar.get(rep.varianteId) || 0);
+          if (stockEfectivo < rep.cantidad) {
             throw new Error(
-              `Stock insuficiente para ${rep.nombreProducto} Talla ${rep.talla}. Disponible: ${varRow.stock}.`
+              `Stock insuficiente para ${rep.nombreProducto} Talla ${rep.talla}. Disponible: ${stockEfectivo}.`
             );
           }
-          replacementFreshMap.set(rep.varianteId, {
-            stock: varRow.stock || 0,
-            producto_id: varRow.producto_id,
-          });
         }
       }
 
@@ -606,11 +646,16 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
         }
       }
 
-      // 6. Descontar stock de prendas nuevas entregadas en el cambio
+      // 6. Descontar stock de prendas nuevas entregadas en el cambio (leyendo stock fresco tras paso 5)
       if (modo === 'cambio') {
         for (const rep of replacementItems) {
-          const fresh = replacementFreshMap.get(rep.varianteId);
-          const stockAnterior = fresh ? fresh.stock : rep.stockDisponible;
+          const { data: freshRow } = await supabase
+            .from('variantes')
+            .select('stock, producto_id')
+            .eq('id', rep.varianteId)
+            .single();
+
+          const stockAnterior = freshRow ? Number(freshRow.stock) || 0 : rep.stockDisponible;
           const nuevoStock = Math.max(0, stockAnterior - rep.cantidad);
 
           await supabase
@@ -620,7 +665,7 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
 
           await registrarMovimientoInventario({
             varianteId: rep.varianteId,
-            productoId: fresh?.producto_id || rep.productoId,
+            productoId: freshRow?.producto_id || rep.productoId,
             productoNombre: rep.nombreProducto,
             talla: rep.talla,
             tipo: 'salida_cambio',

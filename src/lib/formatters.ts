@@ -127,8 +127,10 @@ export function getDesglosePagoVenta(v: {
     v.monto_transferencia !== undefined &&
     v.monto_transferencia !== null
   ) {
-    const transf = Math.max(0, Number(v.monto_transferencia) || 0);
-    const efecNeto = Math.max(0, (Number(v.monto_efectivo) || 0) - (Number(v.cambio) || 0));
+    const totalVal = Math.max(0, Number(v.total) || 0);
+    const transf = Math.min(totalVal, Math.max(0, Number(v.monto_transferencia) || 0));
+    const efecRaw = Math.max(0, (Number(v.monto_efectivo) || 0) - (Number(v.cambio) || 0));
+    const efecNeto = Math.min(Math.max(0, totalVal - transf), efecRaw);
     return { efectivo: efecNeto, transferencia: transf };
   }
   // Fallback para ventas mixtas históricas previas al desglose

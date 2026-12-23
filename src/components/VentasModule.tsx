@@ -61,6 +61,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
 
   // Anulación de venta
   const [ventaParaAnular, setVentaParaAnular] = useState<Venta | null>(null);
+  const [turnoOriginalCerrado, setTurnoOriginalCerrado] = useState<boolean>(false);
   const [motivoAnulacion, setMotivoAnulacion] = useState('');
   const [condicionAnulacion, setCondicionAnulacion] = useState<'buen_estado' | 'arreglo' | 'perdida_total'>('buen_estado');
   const [showAdminPinModal, setShowAdminPinModal] = useState(false);
@@ -287,13 +288,28 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
   const totalDineroAnulado = ventasAnuladas.reduce((acc, v) => acc + v.total, 0);
 
   // Iniciar flujo de anulación
-  const handleSolicitarAnulacion = (venta: Venta) => {
+  const handleSolicitarAnulacion = async (venta: Venta) => {
     if ((venta.ajustes_venta?.length || 0) > 0) {
       alert(
         'Esta venta ya tiene cambios o devoluciones parciales registradas. Usa el botón "Cambio / Devolución" para continuar ajustándola.'
       );
       return;
     }
+
+    // Verificar si el turno original de esta venta está cerrado o todavía abierto
+    let estaCerrado = false;
+    if (!venta.sesion_caja_id) {
+      estaCerrado = true;
+    } else if (venta.sesion_caja_id !== sesionActiva?.id) {
+      const { data: sesRow } = await supabase
+        .from('sesiones_caja')
+        .select('estado')
+        .eq('id', venta.sesion_caja_id)
+        .maybeSingle();
+      estaCerrado = !sesRow || sesRow.estado !== 'abierta';
+    }
+
+    setTurnoOriginalCerrado(estaCerrado);
     setVentaParaAnular(venta);
     setMotivoAnulacion('');
     setCondicionAnulacion('buen_estado');
@@ -313,10 +329,20 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
     }
 
     const efectivoVenta = getDesglosePagoVenta(ventaParaAnular).efectivo;
-    const esTurnoDiferente = ventaParaAnular.sesion_caja_id !== sesionActiva?.id;
-    if (efectivoVenta > 0 && esTurnoDiferente && !sesionActiva) {
+    // Revalidar estado real del turno original en BD para evitar doble descuento si el turno del vendedor sigue abierto
+    let esTurnoCerrado = !ventaParaAnular.sesion_caja_id;
+    if (ventaParaAnular.sesion_caja_id) {
+      const { data: sesRow } = await supabase
+        .from('sesiones_caja')
+        .select('estado')
+        .eq('id', ventaParaAnular.sesion_caja_id)
+        .maybeSingle();
+      esTurnoCerrado = !sesRow || sesRow.estado !== 'abierta';
+    }
+
+    if (efectivoVenta > 0 && esTurnoCerrado && !sesionActiva) {
       alert(
-        `Esta venta tuvo ${formatCurrency(efectivoVenta)} en efectivo en otro turno. Abre tu caja hoy antes de anularla para registrar la salida del dinero.`
+        `Esta venta tuvo ${formatCurrency(efectivoVenta)} en efectivo en un turno ya cerrado. Abre tu caja hoy antes de anularla para registrar la salida del dinero.`
       );
       return;
     }
@@ -421,12 +447,13 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
         }
       }
 
-      // 3. Si tuvo efectivo y era de otro turno cerrado, registrar egreso en el turno abierto hoy
-      if (efectivoVenta > 0 && esTurnoDiferente && sesionActiva) {
+      // 3. Si tuvo efectivo y pertenecía a un turno YA CERRADO, registrar egreso en el turno abierto hoy
+      // (Si el turno original sigue abierto, al marcar la venta como 'anulada' ya se descuenta automáticamente de ese turno)
+      if (efectivoVenta > 0 && esTurnoCerrado && sesionActiva) {
         await supabase.from('movimientos_caja').insert({
           sesion_id: sesionActiva.id,
           tipo: 'egreso',
-          concepto: `Anulación venta ${numFmt} (turno anterior): ${motivoAnulacion.trim()}`,
+          concepto: `Anulación venta ${numFmt} (turno cerrado): ${motivoAnulacion.trim()}`,
           monto: efectivoVenta,
         });
       }
@@ -989,6 +1016,12 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
                   <span className="font-bold text-slate-800">{selectedVentaForDetail.vendedor_nombre}</span>
                 </div>
               )}
+              {selectedVentaForDetail.descuento_autorizado_por && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500 font-medium">Descuento autorizado por:</span>
+                  <span className="font-bold text-emerald-700">{selectedVentaForDetail.descuento_autorizado_por}</span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-500 font-medium">Medio de Pago:</span>
                 <span className="font-bold uppercase text-blue-700">{selectedVentaForDetail.metodo_pago}</span>
@@ -1282,15 +1315,14 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
               ⚠️ <strong>Atención:</strong> Indica el estado en que regresan las prendas y el motivo de la anulación.
             </p>
 
-            {getDesglosePagoVenta(ventaParaAnular).efectivo > 0 &&
-              ventaParaAnular.sesion_caja_id !== sesionActiva?.id && (
+            {getDesglosePagoVenta(ventaParaAnular).efectivo > 0 && turnoOriginalCerrado && (
                 <div className={`p-3 rounded-2xl border text-xs ${
                   sesionActiva
                     ? 'bg-amber-50 border-amber-200 text-amber-900'
                     : 'bg-rose-50 border-rose-200 text-rose-800 font-bold'
                 }`}>
                   {sesionActiva
-                    ? `Esta venta en efectivo pertenece a un turno anterior: al anularla se registrará un egreso de ${formatCurrency(getDesglosePagoVenta(ventaParaAnular).efectivo)} en tu caja actual.`
+                    ? `Esta venta en efectivo pertenece a un turno cerrado: al anularla se registrará un egreso de ${formatCurrency(getDesglosePagoVenta(ventaParaAnular).efectivo)} en tu caja actual.`
                     : `Bloqueado: esta venta tuvo ${formatCurrency(getDesglosePagoVenta(ventaParaAnular).efectivo)} en efectivo de un turno cerrado. Abre un turno en Caja antes de anularla.`}
                 </div>
               )}
