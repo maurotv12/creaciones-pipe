@@ -507,31 +507,34 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   );
   const totalVentasHistorico = totalVentasEfectivo + totalVentasTransferencia;
 
+  // Excluir productos archivados (activo === false) de valorización y conteo de bodega
+  const productosActivos = productos.filter((p) => p.activo !== false);
+
   // Valor total del inventario en pesos a precio de venta (vitrina)
-  const valorizacionInventario = productos.reduce((acc, prod) => {
+  const valorizacionInventario = productosActivos.reduce((acc, prod) => {
     const sub = prod.variantes?.reduce((s, v) => s + v.precio * v.stock, 0) || 0;
     return acc + sub;
   }, 0);
 
   // Capital real invertido en bodega según costo unitario registrado
-  const valorizacionCosto = productos.reduce((acc, prod) => {
+  const valorizacionCosto = productosActivos.reduce((acc, prod) => {
     const sub = prod.variantes?.reduce((s, v) => s + (Number(v.costo_unitario) || 0) * v.stock, 0) || 0;
     return acc + sub;
   }, 0);
 
-  const variantesSinCosto = productos.reduce((acc, prod) => {
+  const variantesSinCosto = productosActivos.reduce((acc, prod) => {
     return acc + (prod.variantes?.filter((v) => !v.costo_unitario || Number(v.costo_unitario) <= 0).length || 0);
   }, 0);
 
   // Total de prendas físicas en bodega
-  const totalPrendasFisicas = productos.reduce((acc, prod) => {
+  const totalPrendasFisicas = productosActivos.reduce((acc, prod) => {
     const sub = prod.variantes?.reduce((s, v) => s + v.stock, 0) || 0;
     return acc + sub;
   }, 0);
 
-  // Cartera por cobrar de pedidos de confección (excluye entregados y anulados)
+  // Cartera por cobrar de pedidos de confección (incluye entregados con saldo pendiente; solo excluye anulados)
   const totalCarteraPorCobrar = pedidos
-    .filter((p) => p.estado !== 'entregado' && p.estado !== 'anulado' && p.saldo_pendiente > 0)
+    .filter((p) => p.estado !== 'anulado' && p.saldo_pendiente > 0)
     .reduce((acc, p) => acc + p.saldo_pendiente, 0);
 
   if (!isAdmin) {
@@ -719,7 +722,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
           </div>
 
           {/* Panel Avanzado de Rentabilidad, Descuentos, Vendedores y Rotación */}
-          <AdminAnalyticsPanel productos={productos} ventas={ventas} />
+          <AdminAnalyticsPanel productos={productos} ventas={ventas} rangoCargado={rangoVentas} />
 
           {/* Historial de Ventas con Reimpresión de Tickets */}
           <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm space-y-4">
@@ -906,7 +909,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
           </div>
 
           <div className="space-y-3">
-            {productos
+            {productosActivos
               .filter((p) => {
                 const matchesCol = selectedColegioPrecios === 'todos' || p.colegio_id === selectedColegioPrecios;
                 const matchesText =

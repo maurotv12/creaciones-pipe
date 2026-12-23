@@ -18,11 +18,20 @@ import { formatCurrency, formatDate } from '@/lib/formatters';
 interface AdminAnalyticsPanelProps {
   productos: Producto[];
   ventas: Venta[];
+  rangoCargado?: 'mes' | 'trimestre' | 'anio' | 'todo';
 }
+
+const RANGO_LABELS: Record<'mes' | 'trimestre' | 'anio' | 'todo', string> = {
+  mes: 'Este Mes',
+  trimestre: 'Últimos 3 Meses',
+  anio: 'Año Actual',
+  todo: 'Histórico',
+};
 
 export const AdminAnalyticsPanel: React.FC<AdminAnalyticsPanelProps> = ({
   productos,
   ventas,
+  rangoCargado = 'anio',
 }) => {
   const [periodo, setPeriodo] = useState<'hoy' | 'semana' | 'mes' | 'todo'>('mes');
   const [diasSinRotacion, setDiasSinRotacion] = useState<number>(60);
@@ -285,6 +294,7 @@ export const AdminAnalyticsPanel: React.FC<AdminAnalyticsPanelProps> = ({
     }[] = [];
 
     for (const p of productos) {
+      if (p.activo === false) continue;
       const esReventa = p.tipo_origen === 'reventa';
       for (const v of p.variantes || []) {
         const costo = Number(v.costo_unitario) || 0;
@@ -362,7 +372,8 @@ export const AdminAnalyticsPanel: React.FC<AdminAnalyticsPanelProps> = ({
             <span>Análisis de Rentabilidad, Descuentos & Rotación</span>
           </h3>
           <p className="text-[11px] text-slate-500">
-            Excluye ventas anuladas. Los cálculos de utilidad consideran las prendas con costo registrado.
+            Excluye ventas anuladas y prendas archivadas. Alcance cargado arriba:{' '}
+            <strong className="text-slate-700">{RANGO_LABELS[rangoCargado]}</strong>.
           </p>
         </div>
 
@@ -371,7 +382,7 @@ export const AdminAnalyticsPanel: React.FC<AdminAnalyticsPanelProps> = ({
             { id: 'hoy', label: 'Hoy' },
             { id: 'semana', label: '7 Días' },
             { id: 'mes', label: 'Este Mes' },
-            { id: 'todo', label: 'Todo' },
+            { id: 'todo', label: `Todo (${RANGO_LABELS[rangoCargado]})` },
           ].map((p) => (
             <button
               key={p.id}

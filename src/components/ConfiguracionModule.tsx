@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Settings,
   Printer,
@@ -9,7 +9,8 @@ import {
   Save,
   CheckCircle2,
   Database,
-  ExternalLink
+  RefreshCw,
+  AlertTriangle
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { ConfiguracionNegocio } from '@/lib/types';
@@ -38,6 +39,35 @@ export const ConfiguracionModule: React.FC<ConfiguracionModuleProps> = ({
 
   // Ticket de prueba para la ticketera
   const [testTicket, setTestTicket] = useState<TicketData | null>(null);
+
+  // Estado real de conexión a Supabase
+  const [dbStatus, setDbStatus] = useState<'checking' | 'ok' | 'error'>('checking');
+  const [dbLatencyMs, setDbLatencyMs] = useState<number | null>(null);
+  const [dbError, setDbError] = useState<string | null>(null);
+
+  const checkDbConnection = async () => {
+    setDbStatus('checking');
+    setDbError(null);
+    const t0 = performance.now();
+    try {
+      const { error } = await supabase
+        .from('configuracion_negocio')
+        .select('id')
+        .limit(1);
+      if (error) throw error;
+      setDbLatencyMs(Math.round(performance.now() - t0));
+      setDbStatus('ok');
+    } catch (err: any) {
+      setDbStatus('error');
+      setDbError(err?.message || 'No se pudo contactar la base de datos.');
+    }
+  };
+
+  useEffect(() => {
+    if (isAdmin) {
+      checkDbConnection();
+    }
+  }, [isAdmin]);
 
   if (!isAdmin) {
     return null;
@@ -239,18 +269,54 @@ export const ConfiguracionModule: React.FC<ConfiguracionModuleProps> = ({
           </div>
         </div>
 
-        {/* Estado de la Base de Datos */}
+        {/* Estado Real de la Base de Datos */}
         <div className="bg-slate-50 p-6 rounded-3xl border border-slate-200 text-xs space-y-2">
-          <div className="flex items-center gap-2 text-slate-700 font-bold">
-            <Database className="w-4 h-4 text-emerald-600" />
-            <span>Conexión a Base de Datos Supabase:</span>
-            <span className="text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full text-[11px]">
-              En Línea / Conectado
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-slate-700 font-bold">
+              <Database
+                className={`w-4 h-4 ${
+                  dbStatus === 'ok'
+                    ? 'text-emerald-600'
+                    : dbStatus === 'error'
+                      ? 'text-rose-600'
+                      : 'text-amber-500'
+                }`}
+              />
+              <span>Conexión a Base de Datos Supabase:</span>
+              {dbStatus === 'checking' && (
+                <span className="text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full text-[11px]">
+                  Verificando...
+                </span>
+              )}
+              {dbStatus === 'ok' && (
+                <span className="text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full text-[11px]">
+                  Conectado{dbLatencyMs !== null ? ` (${dbLatencyMs} ms)` : ''}
+                </span>
+              )}
+              {dbStatus === 'error' && (
+                <span className="text-rose-700 bg-rose-100 px-2 py-0.5 rounded-full text-[11px] inline-flex items-center gap-1">
+                  <AlertTriangle className="w-3 h-3" />
+                  Sin conexión
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={checkDbConnection}
+              disabled={dbStatus === 'checking'}
+              className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[11px] inline-flex items-center gap-1 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${dbStatus === 'checking' ? 'animate-spin' : ''}`} />
+              <span>Probar conexión</span>
+            </button>
           </div>
-          <p className="text-slate-500">
-            Tu información se almacena y sincroniza de forma segura en tu proyecto de Supabase en la nube.
-          </p>
+          {dbStatus === 'error' && dbError ? (
+            <p className="text-rose-600 font-medium">{dbError}</p>
+          ) : (
+            <p className="text-slate-500">
+              Tu información se almacena y sincroniza de forma segura en tu proyecto de Supabase en la nube.
+            </p>
+          )}
         </div>
 
         {/* Botón Guardar */}

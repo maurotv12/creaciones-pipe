@@ -201,7 +201,13 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Barra de Navegación Inferior Móvil */}
       <nav className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-slate-200 pb-safe print:hidden shadow-lg">
-        <div className={`grid h-16 ${isAdmin ? 'grid-cols-8' : 'grid-cols-5'}`}>
+        <div
+          className={
+            isAdmin
+              ? 'flex items-stretch h-16 overflow-x-auto no-scrollbar px-1'
+              : 'grid grid-cols-5 h-16'
+          }
+        >
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentTab === item.id;
@@ -210,11 +216,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                 key={item.id}
                 onClick={() => setCurrentTab(item.id)}
                 className={`flex flex-col items-center justify-center gap-1 transition-colors relative ${
+                  isAdmin ? 'min-w-[70px] flex-1 shrink-0 px-1.5' : ''
+                } ${
                   isActive ? 'text-blue-600 font-bold' : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
                 <Icon className={`w-4 h-4 ${isActive ? 'stroke-[2.5]' : 'stroke-2'}`} />
-                <span className="text-[9px] truncate max-w-[54px]">{item.label}</span>
+                <span className="text-[10px] truncate max-w-[66px]">{item.label}</span>
               </button>
             );
           })}

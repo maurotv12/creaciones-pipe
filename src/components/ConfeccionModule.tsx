@@ -295,6 +295,18 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
 
   // Cambiar estado de pedido
   const handleCambiarEstado = async (id: string, nuevoEstado: 'pendiente' | 'en_confeccion' | 'listo' | 'entregado') => {
+    if (nuevoEstado === 'entregado') {
+      const pedido = pedidos.find((p) => p.id === id);
+      if (pedido && pedido.saldo_pendiente > 0) {
+        const ok = confirm(
+          `⚠️ Este pedido aún tiene un saldo pendiente de ${formatCurrency(pedido.saldo_pendiente)}.\n\n` +
+          `Si el cliente ya pagó, usa primero el botón "Registrar Abono / Liquidar".\n\n` +
+          `¿Seguro que deseas marcarlo como ENTREGADO dejando ese saldo en Cartera por Cobrar?`
+        );
+        if (!ok) return;
+      }
+    }
+
     try {
       const { error } = await supabase
         .from('pedidos_confeccion')
@@ -308,6 +320,25 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
     } catch (err: any) {
       alert('Error actualizando estado: ' + err.message);
     }
+  };
+
+  // Reimprimir comprobante de pedido / estado de abonos
+  const handleReimprimirPedido = (p: PedidoConfeccion) => {
+    const abonado = Math.max(0, p.total - p.saldo_pendiente);
+    setTicketParaImprimir({
+      tipo: 'pedido',
+      fecha: p.created_at || new Date().toISOString(),
+      clienteNombre: p.cliente_nombre,
+      clienteTelefono: p.cliente_telefono,
+      colegio: p.colegios?.nombre || undefined,
+      descripcionPrenda: p.descripcion_prenda,
+      tallaOMedidas: p.talla_o_medidas,
+      total: p.total,
+      abonoRecibido: abonado,
+      saldoPendiente: p.saldo_pendiente,
+      fechaEntrega: p.fecha_entrega_estimada || undefined,
+      notas: p.notas || undefined,
+    });
   };
 
   // Anular pedido (Admin o PIN Exprés)
@@ -582,6 +613,31 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
                       {formatCurrency(p.saldo_pendiente)}
                     </span>
                   </div>
+                  {p.abonos && p.abonos.length > 0 && (
+                    <div className="pt-2 mt-1 border-t border-dashed border-slate-200 space-y-1">
+                      <p className="text-[10px] font-bold uppercase text-slate-400">
+                        Historial de abonos ({p.abonos.length}):
+                      </p>
+                      <div className="space-y-0.5 max-h-24 overflow-y-auto pr-1">
+                        {[...p.abonos]
+                          .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())
+                          .map((ab) => (
+                            <div
+                              key={ab.id}
+                              className="flex items-center justify-between text-[11px] text-slate-600"
+                            >
+                              <span className="truncate">
+                                {formatDateTime(ab.created_at)} ·{' '}
+                                <span className="capitalize">{ab.metodo_pago}</span>
+                              </span>
+                              <span className="font-bold text-emerald-700 shrink-0 ml-2">
+                                +{formatCurrency(ab.monto)}
+                              </span>
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -613,7 +669,7 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
                     </button>
                   )}
 
-                  {/* Transición de estados + Anular */}
+                  {/* Transición de estados + Reimprimir + Anular */}
                   <div className="flex gap-1.5">
                     {p.estado === 'pendiente' && (
                       <button
@@ -639,6 +695,17 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
                         Marcar como Entregado
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => handleReimprimirPedido(p)}
+                      title="Reimprimir comprobante del encargo"
+                      className={`px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-[11px] font-bold transition-colors flex items-center justify-center gap-1 ${
+                        p.estado === 'entregado' ? 'flex-1' : ''
+                      }`}
+                    >
+                      <Printer className="w-3 h-3" />
+                      <span>Ticket</span>
+                    </button>
                     {p.estado !== 'entregado' && (
                       <button
                         type="button"
