@@ -768,8 +768,8 @@ export const POSModule: React.FC<POSModuleProps> = ({
       {/* Grid Principal: Catálogo de Uniformes a la izquierda, Carrito/Caja a la derecha */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         
-        {/* COLUMNA IZQUIERDA: Búsqueda y Catálogo (8 cols) */}
-        <div className="lg:col-span-7 xl:col-span-8 space-y-4">
+        {/* COLUMNA IZQUIERDA: Búsqueda y Catálogo (8 cols en desktop; debajo del carrito en móvil/tablet) */}
+        <div className="order-2 lg:order-1 lg:col-span-7 xl:col-span-8 space-y-4">
           
           {/* Barra de Filtros: Colegios, Búsqueda y Botón Editar Posición / Colores */}
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
@@ -1078,9 +1078,9 @@ export const POSModule: React.FC<POSModuleProps> = ({
 
         </div>
 
-        {/* COLUMNA DERECHA: Carrito de Compra / Mostrador de Caja (4-5 cols) */}
-        <div className="lg:col-span-5 xl:col-span-4 sticky top-20">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-md overflow-hidden flex flex-col max-h-[calc(100vh-6rem)]">
+        {/* COLUMNA DERECHA: Carrito de Compra / Mostrador de Caja (arriba en móvil/tablet, al lado en desktop) */}
+        <div className="order-1 lg:order-2 lg:col-span-5 xl:col-span-4 lg:sticky lg:top-20">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-md overflow-hidden flex flex-col lg:max-h-[calc(100vh-6rem)]">
             
             {/* Encabezado del Carrito */}
             <div className="p-4 bg-slate-900 text-white flex items-center justify-between">
