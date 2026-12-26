@@ -245,7 +245,21 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
 
       const { error } = await supabase.from('sesiones_caja').insert(payload);
 
-      if (error) throw error;
+      if (error) {
+        if (
+          error.code === '23505' ||
+          String(error.message || '').toLowerCase().includes('ya tienes un turno') ||
+          String(error.message || '').toLowerCase().includes('un_turno_abierto')
+        ) {
+          setShowAbrirCajaModal(false);
+          onRefreshSesion();
+          alert(
+            'Ya tienes un turno de caja abierto (por ejemplo, desde otro dispositivo o pestaña). Se ha sincronizado tu turno actual.'
+          );
+          return;
+        }
+        throw error;
+      }
       setShowAbrirCajaModal(false);
       onRefreshSesion();
     } catch (err: any) {

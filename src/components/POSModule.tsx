@@ -139,7 +139,9 @@ export const POSModule: React.FC<POSModuleProps> = ({
 
   const POS_ORDER_STORAGE_KEY = 'creacionespipe_pos_order';
   const COLEGIO_COLORS_STORAGE_KEY = 'creacionespipe_colegio_colors';
-  const PAUSED_SALES_STORAGE_KEY = 'creacionespipe_ventas_espera';
+  const pausedSalesStorageKey = currentUser?.id
+    ? `creacionespipe_ventas_espera_${currentUser.id}`
+    : null;
 
   const readLocalJson = <T,>(key: string, fallback: T): T => {
     try {
@@ -152,9 +154,26 @@ export const POSModule: React.FC<POSModuleProps> = ({
   };
 
   useEffect(() => {
-    setVentasEnEspera(readLocalJson(PAUSED_SALES_STORAGE_KEY, []));
     loadClientesDirectory().then(setClientesList);
   }, []);
+
+  // Aislar carrito activo y ventas en espera ("Parking") por usuario
+  useEffect(() => {
+    setCart([]);
+    setClienteNombre('');
+    setClienteTelefono('');
+    setMontoRecibido('');
+    setMontoEfectivoMixto('');
+    setMontoTransferenciaMixto('');
+    setShowCobroModal(false);
+    setSelectedVendedorId(currentUser?.id || '');
+
+    if (pausedSalesStorageKey) {
+      setVentasEnEspera(readLocalJson(pausedSalesStorageKey, []));
+    } else {
+      setVentasEnEspera([]);
+    }
+  }, [currentUser?.id, pausedSalesStorageKey]);
 
   const persistPausedSales = (
     next: {
@@ -167,9 +186,10 @@ export const POSModule: React.FC<POSModuleProps> = ({
     }[]
   ) => {
     setVentasEnEspera(next);
+    if (!pausedSalesStorageKey) return;
     try {
       if (typeof window !== 'undefined') {
-        window.localStorage.setItem(PAUSED_SALES_STORAGE_KEY, JSON.stringify(next));
+        window.localStorage.setItem(pausedSalesStorageKey, JSON.stringify(next));
       }
     } catch {
       // Ignorar

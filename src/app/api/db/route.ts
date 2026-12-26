@@ -224,13 +224,14 @@ export async function POST(req: NextRequest) {
       }
     }
     if (action === 'update' && !isAdmin) {
+      if (!hasAdminPrivilege) {
+        return forbidden('Modificar stock, precios o tallas requiere autorización de Administrador.');
+      }
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
         return forbidden();
       }
       const keys = Object.keys(payload);
-      const allowedKeys = hasAdminPrivilege
-        ? new Set(['stock', 'codigo_qr'])
-        : new Set(['stock']);
+      const allowedKeys = new Set(['stock', 'codigo_qr']);
       if (keys.length === 0 || keys.some((k) => !allowedKeys.has(k))) {
         return forbidden('Solo el Administrador puede modificar precios, costos o tallas.');
       }
@@ -244,12 +245,48 @@ export async function POST(req: NextRequest) {
       // Un vendedor solo puede consultar sus propias sesiones de caja
       filters.push({ op: 'eq', column: 'usuario_id', value: auth.user.id });
     }
-    if (!isAdmin && action === 'insert' && payload && typeof payload === 'object') {
+    if (action === 'insert') {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return NextResponse.json(
+          { data: null, error: { message: 'Datos de sesión de caja inválidos.', code: '400' } },
+          { status: 400 }
+        );
+      }
+
+      const targetUserId = isAdmin ? payload.usuario_id || auth.user.id : auth.user.id;
+      const targetUserName = isAdmin
+        ? payload.usuario_nombre || auth.user.nombre
+        : auth.user.nombre;
+
       payload = {
         ...payload,
-        usuario_id: auth.user.id,
-        usuario_nombre: auth.user.nombre,
+        usuario_id: targetUserId,
+        usuario_nombre: targetUserName,
       };
+
+      const estadoNuevo = payload.estado ?? 'abierta';
+      if (estadoNuevo === 'abierta') {
+        const { data: abiertaExistente } = await supabase
+          .from('sesiones_caja')
+          .select('id')
+          .eq('usuario_id', targetUserId)
+          .eq('estado', 'abierta')
+          .limit(1)
+          .maybeSingle();
+
+        if (abiertaExistente) {
+          return NextResponse.json(
+            {
+              data: null,
+              error: {
+                message: 'Ya tienes un turno de caja abierto. Se cargará tu turno actual.',
+                code: '23505',
+              },
+            },
+            { status: 409 }
+          );
+        }
+      }
     }
     if (!isAdmin && action === 'update') {
       // Un vendedor solo puede cerrar/actualizar su propia sesión de caja

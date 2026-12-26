@@ -78,34 +78,88 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  // 2. Normalizar ítems, validar precios/descuentos y recalcular total en el servidor
-  let totalDescuentos = 0;
-  let totalVenta = 0;
+  // 2. Validar variantes, leer precios oficiales desde BD y recalcular total en el servidor
+  const itemsValidados = items.map((item) => ({
+    variante_id: String(item.variante_id || '').trim(),
+    producto_id: String(item.producto_id || '').trim(),
+    nombre_producto: String(item.nombre_producto || 'Prenda').trim(),
+    talla: String(item.talla || '').trim(),
+    cantidad: Math.floor(Number(item.cantidad) || 0),
+    precio_enviado: Number(item.precio_unitario) || 0,
+    descuento_enviado: Number(item.descuento) || 0,
+  }));
 
-  const detallesNormalizados = items.map((item) => {
-    const cantidad = Math.floor(Number(item.cantidad) || 0);
-    const precio = Math.max(0, Number(item.precio_unitario) || 0);
-    const descuento = Math.min(precio, Math.max(0, Number(item.descuento) || 0));
-    const subtotal = Math.max(0, precio - descuento) * cantidad;
-    totalDescuentos += descuento * cantidad;
-    totalVenta += subtotal;
-    return {
-      variante_id: String(item.variante_id || ''),
-      producto_id: String(item.producto_id || ''),
-      nombre_producto: String(item.nombre_producto || 'Prenda').trim(),
-      talla: String(item.talla || '').trim(),
-      cantidad,
-      precio_unitario: precio,
-      descuento,
-      subtotal,
-    };
-  });
-
-  if (detallesNormalizados.some((d) => !d.variante_id || d.cantidad <= 0)) {
+  if (itemsValidados.some((d) => !d.variante_id || d.cantidad <= 0)) {
     return NextResponse.json(
       { error: 'Hay prendas con cantidad o variante inválida en el carrito.' },
       { status: 400 }
     );
+  }
+
+  const varianteIds = Array.from(new Set(itemsValidados.map((d) => d.variante_id)));
+  const { data: freshVars, error: freshErr } = await supabase
+    .from('variantes')
+    .select('id, producto_id, precio, stock, costo_unitario')
+    .in('id', varianteIds);
+
+  if (freshErr) {
+    return NextResponse.json(
+      { error: 'No se pudo verificar precios y stock en inventario.' },
+      { status: 500 }
+    );
+  }
+
+  const varMap = new Map<
+    string,
+    { producto_id: string; precio: number; stock: number; costo_unitario: number }
+  >();
+  (freshVars || []).forEach((v: any) =>
+    varMap.set(v.id, {
+      producto_id: v.producto_id,
+      precio: Math.max(0, Number(v.precio) || 0),
+      stock: Number(v.stock) || 0,
+      costo_unitario: Number(v.costo_unitario) || 0,
+    })
+  );
+
+  let totalDescuentos = 0;
+  let totalVenta = 0;
+  const detallesNormalizados = [];
+
+  for (const item of itemsValidados) {
+    const varInfo = varMap.get(item.variante_id);
+    if (!varInfo) {
+      return NextResponse.json(
+        { error: 'No se encontró una de las prendas seleccionadas en inventario.' },
+        { status: 400 }
+      );
+    }
+
+    const precioOficial = varInfo.precio;
+    if (Math.round(item.precio_enviado) !== Math.round(precioOficial)) {
+      return NextResponse.json(
+        {
+          error: `El precio de ${item.nombre_producto} (Talla ${item.talla}) cambió en inventario. El catálogo se actualizará con el precio vigente.`,
+        },
+        { status: 409 }
+      );
+    }
+
+    const descuento = Math.min(precioOficial, Math.max(0, item.descuento_enviado));
+    const subtotal = Math.max(0, precioOficial - descuento) * item.cantidad;
+    totalDescuentos += descuento * item.cantidad;
+    totalVenta += subtotal;
+
+    detallesNormalizados.push({
+      variante_id: item.variante_id,
+      producto_id: varInfo.producto_id || item.producto_id,
+      nombre_producto: item.nombre_producto,
+      talla: item.talla,
+      cantidad: item.cantidad,
+      precio_unitario: precioOficial,
+      descuento,
+      subtotal,
+    });
   }
 
   // 3. Exigir autorización real de Administrador si un vendedor aplicó descuentos
@@ -232,7 +286,11 @@ export async function POST(req: NextRequest) {
     rpcMsg.toLowerCase().includes('could not find the function');
 
   if (!missingRpc) {
-    const status = rpcMsg.toLowerCase().includes('stock insuficiente') ? 409 : 400;
+    const lowerRpcMsg = rpcMsg.toLowerCase();
+    const status =
+      lowerRpcMsg.includes('stock insuficiente') || lowerRpcMsg.includes('cambió en inventario')
+        ? 409
+        : 400;
     return NextResponse.json(
       { error: rpcMsg || 'No se pudo registrar la venta.' },
       { status }
@@ -241,22 +299,6 @@ export async function POST(req: NextRequest) {
 
   // 6. Respaldo temporal en servidor si aún no se ejecuta la Sección 22 en Supabase
   try {
-    const varianteIds = detallesNormalizados.map((d) => d.variante_id);
-    const { data: freshVars, error: freshErr } = await supabase
-      .from('variantes')
-      .select('id, producto_id, stock, costo_unitario')
-      .in('id', varianteIds);
-
-    if (freshErr) throw freshErr;
-    const varMap = new Map<string, { producto_id: string; stock: number; costo_unitario: number }>();
-    (freshVars || []).forEach((v: any) =>
-      varMap.set(v.id, {
-        producto_id: v.producto_id,
-        stock: Number(v.stock) || 0,
-        costo_unitario: Number(v.costo_unitario) || 0,
-      })
-    );
-
     for (const item of detallesNormalizados) {
       const info = varMap.get(item.variante_id);
       if (!info || info.stock < item.cantidad) {

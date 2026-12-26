@@ -537,7 +537,7 @@ BEGIN
             RAISE EXCEPTION 'Cantidad inválida para %', COALESCE(v_item->>'nombre_producto', 'prenda');
         END IF;
 
-        SELECT id, producto_id, stock, costo_unitario
+        SELECT id, producto_id, precio, stock, costo_unitario
         INTO v_var
         FROM variantes
         WHERE id = v_var_id
@@ -545,6 +545,12 @@ BEGIN
 
         IF NOT FOUND THEN
             RAISE EXCEPTION 'No se encontró la talla seleccionada en inventario.';
+        END IF;
+
+        IF ROUND(COALESCE(v_var.precio, 0), 2) <> ROUND(COALESCE((v_item->>'precio_unitario')::NUMERIC, 0), 2) THEN
+            RAISE EXCEPTION 'El precio de % (Talla %) cambió en inventario. Actualiza el catálogo e intenta nuevamente.',
+                COALESCE(v_item->>'nombre_producto', 'prenda'),
+                COALESCE(v_item->>'talla', '');
         END IF;
 
         IF v_var.stock < v_cant THEN
@@ -596,15 +602,16 @@ BEGIN
     LOOP
         v_var_id := (v_item->>'variante_id')::UUID;
         v_cant := (v_item->>'cantidad')::INT;
-        v_precio := COALESCE((v_item->>'precio_unitario')::NUMERIC(12, 2), 0);
-        v_desc := LEAST(v_precio, GREATEST(0, COALESCE((v_item->>'descuento')::NUMERIC(12, 2), 0)));
-        v_subtotal := GREATEST(0, v_precio - v_desc) * v_cant;
 
-        SELECT id, producto_id, stock, costo_unitario
+        SELECT id, producto_id, precio, stock, costo_unitario
         INTO v_var
         FROM variantes
         WHERE id = v_var_id
         FOR UPDATE;
+
+        v_precio := COALESCE(v_var.precio, 0);
+        v_desc := LEAST(v_precio, GREATEST(0, COALESCE((v_item->>'descuento')::NUMERIC(12, 2), 0)));
+        v_subtotal := GREATEST(0, v_precio - v_desc) * v_cant;
 
         v_nuevo_stock := GREATEST(0, v_var.stock - v_cant);
 
@@ -680,6 +687,16 @@ ALTER TABLE fichas_tecnicas ADD COLUMN IF NOT EXISTS costo_merma NUMERIC(12, 2) 
 
 ALTER TABLE gastos_fijos ADD COLUMN IF NOT EXISTS vigente_desde DATE;
 ALTER TABLE gastos_fijos ADD COLUMN IF NOT EXISTS vigente_hasta DATE;
+
+-- ==========================================================
+-- 24. UN SOLO TURNO DE CAJA ABIERTO POR USUARIO
+-- Permite que un mismo usuario use su sesión en PC y celular al mismo tiempo
+-- compartiendo el mismo turno abierto, pero impide abrir dos cajas simultáneas
+-- por doble clic o peticiones concurrentes.
+-- ==========================================================
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sesiones_caja_un_turno_abierto_por_usuario
+    ON sesiones_caja (usuario_id)
+    WHERE estado = 'abierta' AND usuario_id IS NOT NULL;
 
 
 
