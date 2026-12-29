@@ -527,7 +527,7 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
         <div className="bg-white rounded-3xl p-12 text-center text-slate-500 border border-slate-200">
           <Scissors className="w-12 h-12 mx-auto text-slate-300 mb-3" />
           <p className="font-bold text-base text-slate-700">No hay pedidos en esta categoría</p>
-          <p className="text-xs text-slate-400 mt-1">Registra un nuevo encargo con abono previo haciendo clic en "+ Nuevo Encargo".</p>
+          <p className="text-xs text-slate-400 mt-1">Registra un nuevo encargo con abono previo haciendo clic en &quot;+ Nuevo Encargo&quot;.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">

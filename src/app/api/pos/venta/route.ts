@@ -9,6 +9,8 @@ import {
 interface VentaItemInput {
   variante_id: string;
   producto_id: string;
+  lote_id?: string | null;
+  codigo_lote?: string | null;
   nombre_producto: string;
   talla: string;
   cantidad: number;
@@ -82,6 +84,8 @@ export async function POST(req: NextRequest) {
   const itemsValidados = items.map((item) => ({
     variante_id: String(item.variante_id || '').trim(),
     producto_id: String(item.producto_id || '').trim(),
+    lote_id: item.lote_id ? String(item.lote_id).trim() : null,
+    codigo_lote: item.codigo_lote ? String(item.codigo_lote).trim() : null,
     nombre_producto: String(item.nombre_producto || 'Prenda').trim(),
     talla: String(item.talla || '').trim(),
     cantidad: Math.floor(Number(item.cantidad) || 0),
@@ -122,8 +126,41 @@ export async function POST(req: NextRequest) {
     })
   );
 
+  // 2b. Prevalidar disponibilidad exacta de los lotes explícitos escaneados por QR
+  const loteIds = Array.from(
+    new Set(itemsValidados.map((d) => d.lote_id).filter((x): x is string => Boolean(x)))
+  );
+  const loteMap = new Map<
+    string,
+    { id: string; variante_id: string; codigo_lote: string; cantidad_disponible: number }
+  >();
+  if (loteIds.length > 0) {
+    const { data: freshLotes, error: loteErr } = await supabase
+      .from('lotes_inventario')
+      .select('id, variante_id, codigo_lote, cantidad_disponible')
+      .in('id', loteIds);
+
+    if (loteErr) {
+      return NextResponse.json(
+        { error: 'No se pudo verificar la disponibilidad de los lotes escaneados.' },
+        { status: 500 }
+      );
+    }
+
+    (freshLotes || []).forEach((l: any) =>
+      loteMap.set(l.id, {
+        id: l.id,
+        variante_id: l.variante_id,
+        codigo_lote: l.codigo_lote,
+        cantidad_disponible: Number(l.cantidad_disponible) || 0,
+      })
+    );
+  }
+
   let totalDescuentos = 0;
   let totalVenta = 0;
+  const cantidadPorVariante = new Map<string, number>();
+  const cantidadPorLote = new Map<string, number>();
   const detallesNormalizados = [];
 
   for (const item of itemsValidados) {
@@ -136,13 +173,48 @@ export async function POST(req: NextRequest) {
     }
 
     const precioOficial = varInfo.precio;
-    if (Math.round(item.precio_enviado) !== Math.round(precioOficial)) {
+    if (Math.round(item.precio_enviado * 100) !== Math.round(precioOficial * 100)) {
       return NextResponse.json(
         {
           error: `El precio de ${item.nombre_producto} (Talla ${item.talla}) cambió en inventario. El catálogo se actualizará con el precio vigente.`,
         },
         { status: 409 }
       );
+    }
+
+    const cantidadAcumulada = (cantidadPorVariante.get(item.variante_id) || 0) + item.cantidad;
+    cantidadPorVariante.set(item.variante_id, cantidadAcumulada);
+    if (varInfo.stock < cantidadAcumulada) {
+      return NextResponse.json(
+        {
+          error: `Stock insuficiente para ${item.nombre_producto} (Talla ${item.talla}). Solicitado: ${cantidadAcumulada}. Disponible real en bodega: ${varInfo.stock}.`,
+        },
+        { status: 409 }
+      );
+    }
+
+    let codigoLoteValidado: string | null = item.codigo_lote;
+    if (item.lote_id) {
+      const loteInfo = loteMap.get(item.lote_id);
+      if (!loteInfo || loteInfo.variante_id !== item.variante_id) {
+        return NextResponse.json(
+          {
+            error: `El lote escaneado para ${item.nombre_producto} (Talla ${item.talla}) no es válido o ya no existe.`,
+          },
+          { status: 409 }
+        );
+      }
+      const acumLote = (cantidadPorLote.get(item.lote_id) || 0) + item.cantidad;
+      cantidadPorLote.set(item.lote_id, acumLote);
+      if (loteInfo.cantidad_disponible < acumLote) {
+        return NextResponse.json(
+          {
+            error: `Stock insuficiente en lote ${loteInfo.codigo_lote} (${item.nombre_producto} T.${item.talla}). Solicitado: ${acumLote}. Disponible en lote: ${loteInfo.cantidad_disponible}.`,
+          },
+          { status: 409 }
+        );
+      }
+      codigoLoteValidado = loteInfo.codigo_lote;
     }
 
     const descuento = Math.min(precioOficial, Math.max(0, item.descuento_enviado));
@@ -153,6 +225,8 @@ export async function POST(req: NextRequest) {
     detallesNormalizados.push({
       variante_id: item.variante_id,
       producto_id: varInfo.producto_id || item.producto_id,
+      lote_id: item.lote_id || null,
+      codigo_lote: codigoLoteValidado || null,
       nombre_producto: item.nombre_producto,
       talla: item.talla,
       cantidad: item.cantidad,
@@ -161,6 +235,9 @@ export async function POST(req: NextRequest) {
       subtotal,
     });
   }
+
+  // Orden determinista por variante_id para alinearse con el bloqueo FOR UPDATE de la RPC
+  detallesNormalizados.sort((a, b) => a.variante_id.localeCompare(b.variante_id));
 
   // 3. Exigir autorización real de Administrador si un vendedor aplicó descuentos
   let descuentoAutorizadoPor: string | null = null;
@@ -261,13 +338,29 @@ export async function POST(req: NextRequest) {
     descuento_autorizado_por: descuentoAutorizadoPor,
   };
 
-  // 5. Ejecutar vía función RPC ACID en PostgreSQL (Sección 22)
-  const rpcRes = await supabase.rpc('registrar_venta_pos', {
+  // 5. Ejecutar vía función RPC ACID en PostgreSQL (Sección 22), fail-closed (sin respaldo no atómico)
+  const retryDelaysMs = [60, 120];
+  let rpcRes = await supabase.rpc('registrar_venta_pos', {
     p_venta: ventaPayload,
     p_detalles: detallesNormalizados,
     p_usuario_id: vendedorId,
     p_usuario_nombre: vendedorNombre,
   });
+
+  for (let attempt = 0; attempt < retryDelaysMs.length; attempt++) {
+    const errCode = String(rpcRes.error?.code || '');
+    if (rpcRes.error && (errCode === '40P01' || errCode === '40001')) {
+      await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt]));
+      rpcRes = await supabase.rpc('registrar_venta_pos', {
+        p_venta: ventaPayload,
+        p_detalles: detallesNormalizados,
+        p_usuario_id: vendedorId,
+        p_usuario_nombre: vendedorNombre,
+      });
+    } else {
+      break;
+    }
+  }
 
   if (!rpcRes.error && rpcRes.data) {
     return NextResponse.json({
@@ -276,106 +369,51 @@ export async function POST(req: NextRequest) {
     });
   }
 
-  // Si la RPC devolvió un error de negocio (ej. stock insuficiente), devolverlo al cliente
   const rpcMsg = String(rpcRes.error?.message || '');
   const rpcCode = String(rpcRes.error?.code || '');
-  const missingRpc =
-    rpcCode === '42883' ||
-    rpcCode === 'PGRST202' ||
-    rpcMsg.toLowerCase().includes('registrar_venta_pos') ||
-    rpcMsg.toLowerCase().includes('could not find the function');
 
-  if (!missingRpc) {
-    const lowerRpcMsg = rpcMsg.toLowerCase();
-    const status =
-      lowerRpcMsg.includes('stock insuficiente') || lowerRpcMsg.includes('cambió en inventario')
-        ? 409
-        : 400;
+  // Si hay conflicto de concurrencia persistente tras reintentos
+  if (rpcCode === '40P01' || rpcCode === '40001') {
     return NextResponse.json(
-      { error: rpcMsg || 'No se pudo registrar la venta.' },
-      { status }
+      {
+        error:
+          'Otro cajero registró una venta simultánea sobre las mismas prendas. Por favor intenta cobrar nuevamente.',
+      },
+      { status: 409 }
     );
   }
 
-  // 6. Respaldo temporal en servidor si aún no se ejecuta la Sección 22 en Supabase
-  try {
-    for (const item of detallesNormalizados) {
-      const info = varMap.get(item.variante_id);
-      if (!info || info.stock < item.cantidad) {
-        return NextResponse.json(
-          {
-            error: `Stock insuficiente para ${item.nombre_producto} (Talla ${item.talla}). Disponible real en bodega: ${info?.stock ?? 0}.`,
-          },
-          { status: 409 }
-        );
-      }
-    }
-
-    let { data: ventaData, error: ventaErr } = await supabase
-      .from('ventas')
-      .insert(ventaPayload)
-      .select()
-      .single();
-
-    if (ventaErr && (ventaErr.message?.includes('descuento_autorizado_por') || ventaErr.code === 'PGRST204')) {
-      const { descuento_autorizado_por: _omit, ...basePayload } = ventaPayload;
-      const retry = await supabase.from('ventas').insert(basePayload).select().single();
-      ventaData = retry.data;
-      ventaErr = retry.error;
-    }
-
-    if (ventaErr || !ventaData) throw ventaErr || new Error('No se pudo crear la venta.');
-
-    const detallesRows = detallesNormalizados.map((d) => ({
-      venta_id: ventaData.id,
-      variante_id: d.variante_id,
-      nombre_producto: d.nombre_producto,
-      talla: d.talla,
-      cantidad: d.cantidad,
-      precio_unitario: d.precio_unitario,
-      costo_unitario: varMap.get(d.variante_id)?.costo_unitario || 0,
-      descuento: d.descuento,
-      subtotal: d.subtotal,
-    }));
-
-    const { error: detErr } = await supabase.from('detalles_venta').insert(detallesRows);
-    if (detErr) {
-      // Revertir cabecera huérfana si falla la inserción de detalles
-      await supabase.from('ventas').delete().eq('id', ventaData.id);
-      throw detErr;
-    }
-
-    const numFmt = ventaData.numero_venta
-      ? `#${String(ventaData.numero_venta).padStart(4, '0')}`
-      : `#${String(ventaData.id).slice(0, 6).toUpperCase()}`;
-
-    for (const d of detallesNormalizados) {
-      const info = varMap.get(d.variante_id)!;
-      const nuevoStock = Math.max(0, info.stock - d.cantidad);
-      await supabase.from('variantes').update({ stock: nuevoStock }).eq('id', d.variante_id);
-      await supabase.from('movimientos_inventario').insert({
-        variante_id: d.variante_id,
-        producto_id: info.producto_id || d.producto_id,
-        producto_nombre: d.nombre_producto,
-        talla: d.talla,
-        tipo: 'salida_venta',
-        cantidad: -d.cantidad,
-        stock_anterior: info.stock,
-        stock_nuevo: nuevoStock,
-        motivo: `Venta POS ${numFmt}`,
-        usuario_id: vendedorId,
-        usuario_nombre: vendedorNombre,
-      });
-    }
-
-    return NextResponse.json({
-      venta: ventaData,
-      atomic: false,
-    });
-  } catch (err: any) {
+  // Detección estricta de ausencia de RPC únicamente por código PostgreSQL/PostgREST
+  if (rpcCode === '42883' || rpcCode === 'PGRST202') {
     return NextResponse.json(
-      { error: err?.message || 'Hubo un error al registrar la venta.' },
-      { status: 500 }
+      {
+        error:
+          'El sistema de ventas atómico (función registrar_venta_pos) no está instalado en la base de datos. Ejecuta la Sección 22 de supabase_schema.sql antes de registrar ventas.',
+      },
+      { status: 503 }
     );
   }
+
+  // Permiso denegado al ejecutar la función (habitualmente falta SUPABASE_SERVICE_ROLE_KEY)
+  if (rpcCode === '42501') {
+    return NextResponse.json(
+      {
+        error:
+          'No hay permisos para ejecutar registrar_venta_pos. Verifica la configuración de SUPABASE_SERVICE_ROLE_KEY en el servidor.',
+      },
+      { status: 503 }
+    );
+  }
+
+  const lowerRpcMsg = rpcMsg.toLowerCase();
+  const status =
+    lowerRpcMsg.includes('stock insuficiente') ||
+    lowerRpcMsg.includes('cambió en inventario') ||
+    lowerRpcMsg.includes('ya fue cerrada')
+      ? 409
+      : 400;
+  return NextResponse.json(
+    { error: rpcMsg || 'No se pudo registrar la venta.' },
+    { status }
+  );
 }

@@ -193,19 +193,27 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
   }, [anioSeleccionado, ventasAnio, productos, gastosFijos, fichasMap, pedidosAnio, movimientosCajaAnio, prendasPerdidaAnio]);
 
   // Variantes con costo y precio para el Simulador de Equilibrio por Prenda
+  // Prioriza Ficha BOM vigente (costo de reposición para ventas futuras) y si no existe usa Costo Bodega
   const variantesConCosto = useMemo(() => {
-    const list: { producto: Producto; variante: Variante; costo: number; mcu: number; pct: number }[] = [];
+    const list: {
+      producto: Producto;
+      variante: Variante;
+      costo: number;
+      fuenteCosto: 'ficha' | 'bodega';
+      mcu: number;
+      pct: number;
+    }[] = [];
     for (const p of productos) {
       for (const v of p.variantes || []) {
-        const ficha = fichasMap.get(v.id);
-        const costo =
-          Number(v.costo_unitario) > 0
-            ? Number(v.costo_unitario)
-            : Number(ficha?.costo_variable_total) || 0;
+        const ficha = p.tipo_origen !== 'reventa' ? fichasMap.get(v.id) : undefined;
+        const costoFicha = Number(ficha?.costo_variable_total) || 0;
+        const costoBodega = Number(v.costo_unitario) || 0;
+        const costo = costoFicha > 0 ? costoFicha : costoBodega;
+        const fuenteCosto: 'ficha' | 'bodega' = costoFicha > 0 ? 'ficha' : 'bodega';
         if (costo > 0 && v.precio > 0) {
           const mcu = v.precio - costo;
           const pct = Math.round((mcu / v.precio) * 100);
-          list.push({ producto: p, variante: v, costo, mcu, pct });
+          list.push({ producto: p, variante: v, costo, fuenteCosto, mcu, pct });
         }
       }
     }
@@ -649,7 +657,9 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
                       </span>
                     </div>
                     <div>
-                      <span className="block text-[10px] text-slate-400">Costo Variable</span>
+                      <span className="block text-[10px] text-slate-400">
+                        {simSeleccion.fuenteCosto === 'ficha' ? 'Ficha BOM (Hoy)' : 'Costo Bodega'}
+                      </span>
                       <span className="text-xs font-black text-amber-300">
                         {formatCurrency(simSeleccion.costo)}
                       </span>

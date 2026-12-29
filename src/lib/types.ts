@@ -23,6 +23,51 @@ export interface Variante {
   stock_minimo: number;
   sku?: string | null;
   codigo_qr?: string | null;
+  lotes?: LoteInventario[];
+}
+
+export type OrigenLote = 'produccion' | 'compra' | 'inicial' | 'ajuste' | 'devolucion';
+
+export interface LoteInventario {
+  id: string;
+  codigo_lote: string;
+  variante_id: string;
+  producto_id: string;
+  anio_lote: number;
+  origen: OrigenLote;
+  referencia?: string | null;
+  cantidad_inicial: number;
+  cantidad_disponible: number;
+  costo_unitario?: number | null;
+  ficha_snapshot?: Record<string, any> | null;
+  usuario_id?: string | null;
+  usuario_nombre?: string | null;
+  created_at: string;
+}
+
+export interface DetalleVentaLote {
+  id: string;
+  venta_id: string;
+  detalle_venta_id: string;
+  lote_id: string;
+  codigo_lote: string;
+  cantidad: number;
+  costo_unitario: number;
+  created_at?: string;
+}
+
+export interface InsumoHistorialPrecio {
+  id: string;
+  insumo_id: string;
+  precio_compra_anterior: number;
+  precio_compra_nuevo: number;
+  costo_consumo_anterior: number;
+  costo_consumo_nuevo: number;
+  factor_conversion: number;
+  proveedor?: string | null;
+  notas?: string | null;
+  usuario_nombre?: string | null;
+  created_at: string;
 }
 
 export interface Producto {
@@ -92,6 +137,8 @@ export interface Venta {
 export interface AjusteItemResumen {
   variante_id?: string | null;
   producto_id?: string | null;
+  lote_id?: string | null;
+  codigo_lote?: string | null;
   nombre_producto: string;
   talla: string;
   cantidad: number;
@@ -123,6 +170,8 @@ export interface PrendaRevision {
   ajuste_id?: string | null;
   variante_id?: string | null;
   producto_id?: string | null;
+  lote_id?: string | null;
+  codigo_lote?: string | null;
   producto_nombre: string;
   talla: string;
   cantidad: number;
@@ -139,6 +188,8 @@ export interface DetalleVenta {
   id: string;
   venta_id: string;
   variante_id?: string | null;
+  lote_id?: string | null;
+  codigo_lote?: string | null;
   nombre_producto: string;
   talla: string;
   cantidad: number;
@@ -152,6 +203,8 @@ export interface MovimientoInventario {
   id: string;
   variante_id: string;
   producto_id: string;
+  lote_id?: string | null;
+  codigo_lote?: string | null;
   producto_nombre: string;
   talla: string;
   tipo:
@@ -170,6 +223,8 @@ export interface MovimientoInventario {
   cantidad: number;
   stock_anterior: number;
   stock_nuevo: number;
+  costo_unitario?: number | null;
+  costo_total?: number | null;
   motivo?: string | null;
   usuario_id?: string | null;
   usuario_nombre?: string | null;

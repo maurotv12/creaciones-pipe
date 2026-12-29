@@ -373,78 +373,23 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
         return;
       }
 
-      // 2. Devolver stock (o enviar a revisión/merma) y registrar en Kardex
-      if (ventaParaAnular.detalles && ventaParaAnular.detalles.length > 0) {
-        for (const item of ventaParaAnular.detalles) {
-          if (item.variante_id) {
-            const { data: varianteData } = await supabase
-              .from('variantes')
-              .select('stock, producto_id, costo_unitario')
-              .eq('id', item.variante_id)
-              .single();
-
-            if (varianteData) {
-              if (condicionAnulacion === 'buen_estado') {
-                const stockRestaurado = varianteData.stock + item.cantidad;
-                await supabase
-                  .from('variantes')
-                  .update({ stock: stockRestaurado })
-                  .eq('id', item.variante_id);
-
-                await registrarMovimientoInventario({
-                  varianteId: item.variante_id,
-                  productoId: varianteData.producto_id,
-                  productoNombre: item.nombre_producto,
-                  talla: item.talla,
-                  tipo: 'entrada_anulacion',
-                  cantidad: item.cantidad,
-                  stockAnterior: varianteData.stock,
-                  stockNuevo: stockRestaurado,
-                  motivo: `Anulación venta ${numFmt}: ${motivoAnulacion.trim()}`,
-                  usuarioId: currentUser?.id,
-                  usuarioNombre: adminActor,
-                });
-              } else {
-                const estadoRev =
-                  condicionAnulacion === 'arreglo' ? 'pendiente_arreglo' : 'perdida_total';
-
-                await supabase.from('prendas_revision').insert({
-                  venta_id: ventaParaAnular.id,
-                  numero_venta: ventaParaAnular.numero_venta || null,
-                  variante_id: item.variante_id,
-                  producto_id: varianteData.producto_id,
-                  producto_nombre: item.nombre_producto,
-                  talla: item.talla,
-                  cantidad: item.cantidad,
-                  costo_unitario: Number(varianteData.costo_unitario) || 0,
-                  estado: estadoRev,
-                  motivo: `Anulación ${numFmt}: ${motivoAnulacion.trim()}`,
-                  registrado_por: adminActor,
-                  resuelto_por: condicionAnulacion === 'perdida_total' ? adminActor : null,
-                  resuelto_at:
-                    condicionAnulacion === 'perdida_total' ? new Date().toISOString() : null,
-                });
-
-                await registrarMovimientoInventario({
-                  varianteId: item.variante_id,
-                  productoId: varianteData.producto_id,
-                  productoNombre: item.nombre_producto,
-                  talla: item.talla,
-                  tipo:
-                    condicionAnulacion === 'arreglo'
-                      ? 'devolucion_arreglo'
-                      : 'devolucion_merma',
-                  cantidad: 0,
-                  stockAnterior: varianteData.stock,
-                  stockNuevo: varianteData.stock,
-                  motivo: `Anulación ${numFmt} (${condicionAnulacion === 'arreglo' ? 'Para arreglo' : 'Pérdida total'}): ${motivoAnulacion.trim()}`,
-                  usuarioId: currentUser?.id,
-                  usuarioNombre: adminActor,
-                });
-              }
-            }
-          }
-        }
+      // 2. Devolver stock a sus lotes exactos (o enviar a revisión/merma con costo original) y registrar en Kardex valorizado
+      const restRes = await fetch('/api/inventario/lotes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'restaurar_venta',
+          venta_id: ventaParaAnular.id,
+          numero_venta: ventaParaAnular.numero_venta || null,
+          numero_venta_fmt: numFmt,
+          condicion: condicionAnulacion,
+          motivo: motivoAnulacion.trim(),
+          admin_actor: adminActor,
+        }),
+      });
+      if (!restRes.ok) {
+        const restJson = await restRes.json().catch(() => ({}));
+        console.warn('Aviso al restaurar lotes de venta anulada:', restJson?.error);
       }
 
       // 3. Si tuvo efectivo y pertenecía a un turno YA CERRADO, registrar egreso en el turno abierto hoy
@@ -1080,10 +1025,15 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
                       <div key={i} className="p-3 flex items-center justify-between text-xs bg-white hover:bg-slate-50 transition-colors">
                         <div className="space-y-0.5">
                           <p className="font-bold text-slate-900">{d.nombre_producto}</p>
-                          <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500 flex-wrap">
                             <span className="font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded text-[10px] border border-blue-200">
                               Talla: {d.talla}
                             </span>
+                            {d.codigo_lote && (
+                              <span className="font-mono font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded text-[10px] border border-indigo-200">
+                                Lote: {d.codigo_lote}
+                              </span>
+                            )}
                             <span>
                               {d.cantidad} {d.cantidad === 1 ? 'unid.' : 'unids.'} × {formatCurrency(d.precio_unitario)}
                             </span>

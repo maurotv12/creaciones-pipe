@@ -105,8 +105,8 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
         if (!cancelled) {
           setCameraError(
             err?.message?.includes('NotAllowed') || err?.message?.includes('Permission')
-              ? 'Permiso de cámara denegado. Habilita el acceso a la cámara en tu navegador o digita el código CP-XXXX abajo.'
-              : 'No se pudo iniciar la cámara en este navegador. Puedes digitar el código CP-XXXX manualmente abajo.'
+              ? 'Permiso de cámara denegado. Habilita el acceso a la cámara en tu navegador o digita el código del lote (ej. 26-0015 o 26-15) abajo.'
+              : 'No se pudo iniciar la cámara en este navegador. Puedes digitar el código del lote (ej. 26-0015 o 26-15) manualmente abajo.'
           );
           setStarting(false);
         }
@@ -309,12 +309,12 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({
           <form onSubmit={handleManualSubmit} className="pt-2 border-t border-slate-100 space-y-2">
             <label className="text-[11px] font-bold uppercase text-slate-500 flex items-center gap-1.5">
               <Keyboard className="w-3.5 h-3.5" />
-              <span>O digita el código de la etiqueta:</span>
+              <span>O digita el código corto del lote (atajo: 26-15):</span>
             </label>
             <div className="flex gap-2">
               <input
                 type="text"
-                placeholder="Ej: CP-0001"
+                placeholder="Ej: 26-0015 o 26-15"
                 value={manualCode}
                 onChange={(e) => setManualCode(e.target.value)}
                 className="flex-1 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold uppercase text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"

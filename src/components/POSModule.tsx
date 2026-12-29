@@ -35,17 +35,19 @@ import {
   COLEGIO_COLOR_PALETTE,
   getColegioColorStyle,
 } from '@/lib/formatters';
-import { registrarMovimientoInventario } from '@/lib/kardex';
 import { loadClientesDirectory, upsertClienteRecord } from '@/lib/clientesHelper';
-import { buscarVariantePorQr, normalizeScannedQr } from '@/lib/qrHelper';
+import { buscarLoteOVariantePorQr, isCodigoLoteFormat, normalizeScannedQr } from '@/lib/qrHelper';
 import { useAuth } from '@/lib/authContext';
 import { TicketImpresion, TicketData } from './TicketImpresion';
 import { PinLoginModal } from './PinLoginModal';
 import { QrScannerModal } from './QrScannerModal';
 
 interface CartItem {
+  cartKey: string;
   varianteId: string;
   productoId: string;
+  loteId?: string | null;
+  codigoLote?: string | null;
   nombreProducto: string;
   colegioNombre: string;
   talla: string;
@@ -253,6 +255,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
       }
       refreshedCart.push({
         ...item,
+        cartKey: item.cartKey || (item.loteId ? `${item.varianteId}__${item.loteId}` : item.varianteId),
         precio: freshVar.precio,
         costoUnitario: Number(freshVar.costo_unitario) || item.costoUnitario || 0,
         stockDisponible: freshVar.stock,
@@ -461,7 +464,45 @@ export const POSModule: React.FC<POSModuleProps> = ({
     const normalized = normalizeScannedQr(rawScanned);
     if (!normalized) return;
 
-    // 1. Buscar primero en catálogo en memoria para respuesta instantánea
+    // 1. Si tiene formato de lote corto (ej. 26-0015 o atajo 26-15 / 260015), consultar lote exacto
+    if (isCodigoLoteFormat(normalized)) {
+      const dbRes = await buscarLoteOVariantePorQr(normalized);
+      if (!dbRes || !dbRes.lote) {
+        setQrScanFeedback({
+          ok: false,
+          message: `Lote "${normalized}" no encontrado en prendas activas.`,
+        });
+        return;
+      }
+
+      const { producto: foundProd, variante: foundVar, lote: foundLote } = dbRes;
+      const lotKey = `${foundVar.id}__${foundLote.id}`;
+      const qtyInLot = cart.find((c) => c.cartKey === lotKey)?.cantidad || 0;
+      const totalVarInCart = cart
+        .filter((c) => c.varianteId === foundVar.id)
+        .reduce((s, c) => s + c.cantidad, 0);
+
+      if (
+        foundLote.cantidad_disponible <= 0 ||
+        qtyInLot + 1 > foundLote.cantidad_disponible ||
+        totalVarInCart + 1 > foundVar.stock
+      ) {
+        setQrScanFeedback({
+          ok: false,
+          message: `Sin stock disponible en lote ${foundLote.codigo_lote} (${foundProd.nombre} T.${foundVar.talla}). Disponible: ${foundLote.cantidad_disponible}.`,
+        });
+        return;
+      }
+
+      addToCart(foundProd, foundVar, foundLote);
+      setQrScanFeedback({
+        ok: true,
+        message: `+1 ${foundProd.nombre} · Talla ${foundVar.talla} [Lote ${foundLote.codigo_lote}]`,
+      });
+      return;
+    }
+
+    // 2. Búsqueda heredada por CP-XXXX o UUID
     let foundProd: Producto | undefined;
     let foundVar: Variante | undefined;
 
@@ -476,9 +517,8 @@ export const POSModule: React.FC<POSModuleProps> = ({
       }
     }
 
-    // 2. Respaldo directo en Supabase por si el producto se creó recién
     if (!foundProd || !foundVar) {
-      const dbRes = await buscarVariantePorQr(normalized);
+      const dbRes = await buscarLoteOVariantePorQr(normalized);
       if (dbRes) {
         foundProd = dbRes.producto;
         foundVar = dbRes.variante;
@@ -493,8 +533,10 @@ export const POSModule: React.FC<POSModuleProps> = ({
       return;
     }
 
-    const currentInCart = cart.find((c) => c.varianteId === foundVar!.id)?.cantidad || 0;
-    if (foundVar.stock <= 0 || currentInCart + 1 > foundVar.stock) {
+    const totalVarInCart = cart
+      .filter((c) => c.varianteId === foundVar!.id)
+      .reduce((s, c) => s + c.cantidad, 0);
+    if (foundVar.stock <= 0 || totalVarInCart + 1 > foundVar.stock) {
       setQrScanFeedback({
         ok: false,
         message: `Sin stock suficiente para ${foundProd.nombre} (Talla ${foundVar.talla}). Disponible: ${foundVar.stock}.`,
@@ -509,15 +551,28 @@ export const POSModule: React.FC<POSModuleProps> = ({
     });
   };
 
-  const addToCart = (producto: Producto, variante: Variante) => {
+  const addToCart = (
+    producto: Producto,
+    variante: Variante,
+    lote?: { id: string; codigo_lote: string; cantidad_disponible: number; costo_unitario?: number | null } | null
+  ) => {
     if (variante.stock <= 0) return;
+    if (lote && lote.cantidad_disponible <= 0) return;
+
+    const cartKey = lote ? `${variante.id}__${lote.id}` : variante.id;
+    const maxStockLinea = lote ? Math.min(variante.stock, lote.cantidad_disponible) : variante.stock;
 
     setCart((prev) => {
-      const existing = prev.find((item) => item.varianteId === variante.id);
+      const totalVarEnCarrito = prev
+        .filter((item) => item.varianteId === variante.id)
+        .reduce((s, item) => s + item.cantidad, 0);
+      if (totalVarEnCarrito >= variante.stock) return prev;
+
+      const existing = prev.find((item) => item.cartKey === cartKey);
       if (existing) {
-        if (existing.cantidad >= variante.stock) return prev; // Límite de stock
+        if (existing.cantidad >= maxStockLinea) return prev;
         return prev.map((item) =>
-          item.varianteId === variante.id
+          item.cartKey === cartKey
             ? { ...item, cantidad: item.cantidad + 1 }
             : item
         );
@@ -525,26 +580,40 @@ export const POSModule: React.FC<POSModuleProps> = ({
       return [
         ...prev,
         {
+          cartKey,
           varianteId: variante.id,
           productoId: producto.id,
+          loteId: lote?.id || null,
+          codigoLote: lote?.codigo_lote || null,
           nombreProducto: producto.nombre,
           colegioNombre: producto.colegios?.nombre || 'General',
           talla: variante.talla,
           precio: variante.precio,
-          costoUnitario: Number(variante.costo_unitario) || 0,
+          costoUnitario: Number(lote?.costo_unitario ?? variante.costo_unitario) || 0,
           cantidad: 1,
-          stockDisponible: variante.stock,
+          stockDisponible: maxStockLinea,
           descuento: 0,
         },
       ];
     });
   };
 
-  const updateQuantity = (varianteId: string, delta: number) => {
-    setCart((prev) =>
-      prev
+  const updateQuantity = (cartKey: string, delta: number) => {
+    setCart((prev) => {
+      const target = prev.find((i) => i.cartKey === cartKey);
+      if (!target) return prev;
+      if (delta > 0) {
+        const totalVar = prev
+          .filter((i) => i.varianteId === target.varianteId)
+          .reduce((s, i) => s + i.cantidad, 0);
+        const prodMatch = productos.find((p) => p.id === target.productoId);
+        const varMatch = prodMatch?.variantes?.find((v) => v.id === target.varianteId);
+        if (varMatch && totalVar + delta > varMatch.stock) return prev;
+      }
+
+      return prev
         .map((item) => {
-          if (item.varianteId === varianteId) {
+          if (item.cartKey === cartKey) {
             const newQty = item.cantidad + delta;
             if (newQty <= 0) return null;
             if (newQty > item.stockDisponible) return item;
@@ -552,14 +621,14 @@ export const POSModule: React.FC<POSModuleProps> = ({
           }
           return item;
         })
-        .filter(Boolean) as CartItem[]
-    );
+        .filter(Boolean) as CartItem[];
+    });
   };
 
-  const updateDiscount = (varianteId: string, descuento: number) => {
+  const updateDiscount = (cartKey: string, descuento: number) => {
     setCart((prev) =>
       prev.map((item) => {
-        if (item.varianteId === varianteId) {
+        if (item.cartKey === cartKey) {
           const cleanDesc = isNaN(descuento) ? 0 : Math.max(0, Math.min(item.precio, descuento));
           return { ...item, descuento: cleanDesc };
         }
@@ -568,8 +637,8 @@ export const POSModule: React.FC<POSModuleProps> = ({
     );
   };
 
-  const removeFromCart = (varianteId: string) => {
-    setCart((prev) => prev.filter((item) => item.varianteId !== varianteId));
+  const removeFromCart = (cartKey: string) => {
+    setCart((prev) => prev.filter((item) => item.cartKey !== cartKey));
   };
 
   const subtotalBruto = cart.reduce((acc, item) => acc + item.precio * item.cantidad, 0);
@@ -673,6 +742,8 @@ export const POSModule: React.FC<POSModuleProps> = ({
         return {
           variante_id: item.varianteId,
           producto_id: item.productoId,
+          lote_id: item.loteId || null,
+          codigo_lote: item.codigoLote || null,
           nombre_producto: `${item.nombreProducto} (${item.colegioNombre})`,
           talla: item.talla,
           cantidad: item.cantidad,
@@ -822,9 +893,19 @@ export const POSModule: React.FC<POSModuleProps> = ({
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Buscar prenda, polo, falda, talla o código CP-..."
+                  placeholder="Buscar prenda, talla o lote (26-0015 / Enter)..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={async (e) => {
+                    if (e.key === 'Enter' && searchQuery.trim()) {
+                      const norm = normalizeScannedQr(searchQuery);
+                      if (isCodigoLoteFormat(norm)) {
+                        e.preventDefault();
+                        await handlePosQrScan(norm);
+                        setSearchQuery('');
+                      }
+                    }
+                  }}
                   className="w-full pl-9 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
                 />
               </div>
@@ -1163,14 +1244,20 @@ export const POSModule: React.FC<POSModuleProps> = ({
                   const itemSubtotal = Math.max(0, item.precio - descUnitario) * item.cantidad;
 
                   return (
-                    <div key={item.varianteId} className="pt-3 first:pt-0 flex flex-col gap-2">
+                    <div key={item.cartKey} className="pt-3 first:pt-0 flex flex-col gap-2">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex-1 min-w-0">
                           <h4 className="text-xs font-bold text-slate-800 truncate">
                             {item.nombreProducto}
                           </h4>
-                          <p className="text-[11px] text-slate-500">
-                            {item.colegioNombre} • <span className="font-semibold text-blue-600">Talla {item.talla}</span>
+                          <p className="text-[11px] text-slate-500 flex items-center gap-1 flex-wrap">
+                            <span>{item.colegioNombre} •</span>
+                            <span className="font-semibold text-blue-600">Talla {item.talla}</span>
+                            {item.codigoLote && (
+                              <span className="font-mono font-bold text-[10px] text-indigo-700 bg-indigo-50 border border-indigo-200 px-1 py-0.2 rounded">
+                                Lote {item.codigoLote}
+                              </span>
+                            )}
                           </p>
 
                           <div className="flex items-center gap-1.5 mt-0.5">
@@ -1198,7 +1285,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
                         <div className="flex items-center gap-1">
                           <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
                             <button
-                              onClick={() => updateQuantity(item.varianteId, -1)}
+                              onClick={() => updateQuantity(item.cartKey, -1)}
                               className="w-6 h-6 rounded-lg bg-white shadow-xs flex items-center justify-center text-slate-600 hover:text-slate-900 active:scale-95"
                             >
                               <Minus className="w-3 h-3" />
@@ -1207,7 +1294,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
                               {item.cantidad}
                             </span>
                             <button
-                              onClick={() => updateQuantity(item.varianteId, 1)}
+                              onClick={() => updateQuantity(item.cartKey, 1)}
                               disabled={item.cantidad >= item.stockDisponible}
                               className="w-6 h-6 rounded-lg bg-white shadow-xs flex items-center justify-center text-slate-600 hover:text-slate-900 active:scale-95 disabled:opacity-40"
                             >
@@ -1216,7 +1303,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
                           </div>
 
                           <button
-                            onClick={() => removeFromCart(item.varianteId)}
+                            onClick={() => removeFromCart(item.cartKey)}
                             className="text-slate-400 hover:text-rose-600 p-1.5 rounded-lg hover:bg-rose-50 transition-colors"
                             title="Eliminar prenda"
                           >
@@ -1240,7 +1327,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
                             step="500"
                             placeholder="0"
                             value={item.descuento || ''}
-                            onChange={(e) => updateDiscount(item.varianteId, parseFloat(e.target.value) || 0)}
+                            onChange={(e) => updateDiscount(item.cartKey, parseFloat(e.target.value) || 0)}
                             className="w-24 pl-5 pr-2 py-1 bg-white border border-slate-200 focus:border-emerald-500 rounded-lg text-xs font-bold text-slate-800 text-right focus:ring-1 focus:ring-emerald-500 transition-colors"
                             title="Descuento manual en pesos para cada unidad de esta prenda"
                           />

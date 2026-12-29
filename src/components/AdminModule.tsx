@@ -336,21 +336,18 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       return;
     }
 
+    const prodMatch = productos.find((p) => p.variantes?.some((v) => v.id === varianteId));
+    const tieneLotesOStock = (prodMatch?.variantes?.find((v) => v.id === varianteId)?.stock || 0) > 0;
     const tieneBom = tipoOrigen !== 'reventa' && fichasByVariante.has(varianteId);
-    const costoBom = fichasByVariante.get(varianteId);
-    const costoLimpio = tieneBom
-      ? (costoBom ?? (isNaN(numCosto) || numCosto < 0 ? 0 : numCosto))
-      : isNaN(numCosto) || numCosto < 0
-      ? 0
-      : numCosto;
+    const costoLimpio = isNaN(numCosto) || numCosto < 0 ? 0 : numCosto;
 
     try {
       const updatePayload: any = {
         precio: numPrecio,
         stock_minimo: isNaN(numMin) ? 2 : numMin,
       };
-      // Si la talla tiene Ficha Técnica (BOM), el costo se gestiona exclusivamente desde Costeo
-      if (!tieneBom) {
+      // Si la talla tiene stock en bodega o Ficha Técnica (BOM), el costo real en bodega se gestiona por lotes
+      if (!tieneLotesOStock && !tieneBom) {
         updatePayload.costo_unitario = costoLimpio;
       }
 
@@ -376,7 +373,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                 ? {
                     ...v,
                     precio: numPrecio,
-                    costo_unitario: tieneBom ? v.costo_unitario : costoLimpio,
+                    costo_unitario: !tieneLotesOStock && !tieneBom ? costoLimpio : v.costo_unitario,
                     stock_minimo: numMin || 2,
                   }
                 : v
@@ -935,7 +932,8 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                         <tr>
                           <th className="py-2 px-3">Talla</th>
                           <th className="py-2 px-3">Precio de Venta ($)</th>
-                          <th className="py-2 px-3">Costo Unit. ($)</th>
+                          <th className="py-2 px-3">Costo Bodega (Histórico)</th>
+                          <th className="py-2 px-3">Costo Ficha (Próximo lote)</th>
                           <th className="py-2 px-3">Stock Actual</th>
                           <th className="py-2 px-3">Alerta Mínimo</th>
                           <th className="py-2 px-3 text-right">Acción</th>
@@ -944,10 +942,11 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                       <tbody className="divide-y divide-slate-100">
                         {prod.variantes?.map((v) => {
                           const isEditing = editingVarianteId === v.id;
-                          const tieneBom = prod.tipo_origen !== 'reventa' && fichasByVariante.has(v.id);
-                          const costoVal = tieneBom
-                            ? fichasByVariante.get(v.id) ?? (Number(v.costo_unitario) || 0)
-                            : Number(v.costo_unitario) || 0;
+                          const esReventa = prod.tipo_origen === 'reventa';
+                          const tieneBom = !esReventa && fichasByVariante.has(v.id);
+                          const costoBodega = Number(v.costo_unitario) || 0;
+                          const costoFicha = tieneBom ? (fichasByVariante.get(v.id) ?? 0) : 0;
+                          const costoDifiere = tieneBom && costoBodega > 0 && Math.abs(costoFicha - costoBodega) > 1;
                           return (
                             <tr key={v.id} className="hover:bg-white transition-colors">
                               <td className="py-2 px-3 font-bold text-slate-800">{v.talla}</td>
@@ -966,14 +965,21 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                               </td>
                               <td className="py-2 px-3">
                                 {isEditing ? (
-                                  tieneBom ? (
+                                  tieneBom || v.stock > 0 ? (
                                     <div
-                                      title="Costo sincronizado con Ficha Técnica (BOM). Edítalo desde Finanzas → Costeo."
-                                      className="inline-flex items-center gap-1.5 px-2 py-1 bg-indigo-50 border border-indigo-200 rounded-lg text-[11px] font-bold text-indigo-800"
+                                      title="El costo real en bodega lo gobiernan los lotes históricos (FIFO)."
+                                      className={`inline-flex items-center gap-1 px-2 py-1 border rounded-lg text-[11px] font-bold ${
+                                        costoBodega > 0
+                                          ? 'bg-slate-100 border-slate-200 text-slate-700'
+                                          : 'bg-amber-50 border-amber-300 text-amber-800'
+                                      }`}
                                     >
-                                      <span>{formatCurrency(costoVal)}</span>
-                                      <span className="text-[9px] font-black uppercase bg-indigo-200/80 px-1 rounded">
-                                        BOM
+                                      <span>
+                                        {costoBodega > 0
+                                          ? formatCurrency(costoBodega)
+                                          : v.stock > 0
+                                            ? 'Sin costo ($0)'
+                                            : 'Sin stock / Sin costo'}
                                       </span>
                                     </div>
                                   ) : (
@@ -985,20 +991,45 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                                       className="w-24 px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-semibold"
                                     />
                                   )
-                                ) : costoVal > 0 ? (
-                                  <div className="inline-flex items-center gap-1.5">
-                                    <span className="text-slate-700 font-semibold">{formatCurrency(costoVal)}</span>
-                                    {tieneBom && (
-                                      <span
-                                        title="Costo calculado por Ficha Técnica (BOM)"
-                                        className="text-[9px] font-black uppercase bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded"
-                                      >
-                                        BOM
-                                      </span>
-                                    )}
+                                ) : costoBodega > 0 ? (
+                                  <span className="text-slate-800 font-semibold">
+                                    {formatCurrency(costoBodega)}
+                                  </span>
+                                ) : v.stock > 0 ? (
+                                  <span className="inline-block px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[10px]">
+                                    Sin costo ($0)
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400 italic text-[11px]">
+                                    Sin stock / Sin costo
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2 px-3">
+                                {esReventa ? (
+                                  <span className="text-slate-400 italic text-[11px]">N/A (Reventa)</span>
+                                ) : tieneBom && costoFicha > 0 ? (
+                                  <div className="inline-flex items-center gap-1.5 flex-wrap">
+                                    <span
+                                      className={`font-semibold ${
+                                        costoDifiere ? 'text-amber-800' : 'text-indigo-800'
+                                      }`}
+                                    >
+                                      {formatCurrency(costoFicha)}
+                                    </span>
+                                    <span
+                                      title="Costo de reposición según la Ficha Técnica vigente (aplica al próximo lote)"
+                                      className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded border ${
+                                        costoDifiere
+                                          ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                          : 'bg-indigo-50 text-indigo-700 border-indigo-200'
+                                      }`}
+                                    >
+                                      BOM
+                                    </span>
                                   </div>
                                 ) : (
-                                  <span className="text-slate-400 italic text-[11px]">Sin costo</span>
+                                  <span className="text-slate-400 italic text-[11px]">Sin ficha</span>
                                 )}
                               </td>
                               <td className="py-2 px-3 font-semibold text-slate-700">{v.stock} disp.</td>

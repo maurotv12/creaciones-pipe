@@ -13,22 +13,22 @@ import {
   Trash2,
   ArrowUp,
   ArrowDown,
-  Sparkles,
   ShieldAlert,
   AlertTriangle,
   Layers,
   Tag,
+  Calendar,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { Colegio, Categoria, Producto, Variante } from '@/lib/types';
-import { sortVariantes, getColegioColorStyle } from '@/lib/formatters';
-import { ensureVariantesQrCodes } from '@/lib/qrHelper';
+import { Colegio, Categoria, Producto, LoteInventario } from '@/lib/types';
+import { sortVariantes, getColegioColorStyle, formatDate } from '@/lib/formatters';
+import { isMissingTableError } from '@/lib/costingHelper';
 import { useAuth } from '@/lib/authContext';
 
 interface QueueLabelItem {
   queueId: string;
-  varianteId: string;
-  codigoQr: string;
+  loteId: string;
+  codigoLote: string;
   colegioNombre: string;
   productoNombre: string;
   talla: string;
@@ -36,10 +36,19 @@ interface QueueLabelItem {
 }
 
 interface ExpandedLabel {
-  codigoQr: string;
+  codigoLote: string;
   colegioNombre: string;
   productoNombre: string;
   talla: string;
+}
+
+interface PrefillLoteItem {
+  loteId: string;
+  codigoLote: string;
+  colegioNombre: string;
+  productoNombre: string;
+  talla: string;
+  cantidad: number;
 }
 
 export const QrGeneratorModule: React.FC = () => {
@@ -48,16 +57,18 @@ export const QrGeneratorModule: React.FC = () => {
   const [colegios, setColegios] = useState<Colegio[]>([]);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [productos, setProductos] = useState<Producto[]>([]);
+  const [lotes, setLotes] = useState<LoteInventario[]>([]);
   const [loading, setLoading] = useState(true);
-  const [missingQrColumn, setMissingQrColumn] = useState(false);
-  const [generatingCodes, setGeneratingCodes] = useState(false);
+  const [missingLotesTable, setMissingLotesTable] = useState(false);
 
   // Filtros
   const [selectedColegio, setSelectedColegio] = useState('todos');
   const [selectedCategoria, setSelectedCategoria] = useState('todas');
+  const [selectedAnio, setSelectedAnio] = useState<string>('todos');
+  const [mostrarAgotados, setMostrarAgotados] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Cantidades manuales rápidas por variante antes de agregar a cola
+  // Cantidades manuales rápidas por lote antes de agregar a cola
   const [qtyInputs, setQtyInputs] = useState<Record<string, string>>({});
 
   // Cola de impresión ordenada
@@ -67,15 +78,40 @@ export const QrGeneratorModule: React.FC = () => {
   const [generatingPdf, setGeneratingPdf] = useState(false);
 
   useEffect(() => {
-    if (isAdmin) {
-      loadCatalog();
+    if (!isAdmin) return;
+    loadCatalog();
+
+    // Precargar automáticamente lotes recién creados si venimos desde Inventario
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = window.sessionStorage.getItem('creacionespipe_qr_prefill_lotes');
+        if (raw) {
+          const parsed = JSON.parse(raw) as PrefillLoteItem[];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setCola(
+              parsed.map((item) => ({
+                queueId: `${item.loteId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                loteId: item.loteId,
+                codigoLote: item.codigoLote,
+                colegioNombre: item.colegioNombre,
+                productoNombre: item.productoNombre,
+                talla: item.talla,
+                cantidad: Math.max(1, item.cantidad || 1),
+              }))
+            );
+          }
+          window.sessionStorage.removeItem('creacionespipe_qr_prefill_lotes');
+        }
+      }
+    } catch {
+      // Ignorar
     }
   }, [isAdmin]);
 
   const loadCatalog = async () => {
     setLoading(true);
     try {
-      const [colRes, catRes, prodRes] = await Promise.all([
+      const [colRes, catRes, prodRes, lotesRes] = await Promise.all([
         supabase.from('colegios').select('*').order('nombre'),
         supabase.from('categorias').select('*').order('nombre'),
         supabase
@@ -83,6 +119,11 @@ export const QrGeneratorModule: React.FC = () => {
           .select('*, colegios(*), categorias(*), variantes(*)')
           .eq('activo', true)
           .order('nombre'),
+        supabase
+          .from('lotes_inventario')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(2000),
       ]);
 
       if (colRes.data) setColegios(colRes.data);
@@ -93,93 +134,57 @@ export const QrGeneratorModule: React.FC = () => {
           variantes: sortVariantes(p.variantes),
         }));
         setProductos(sorted);
+      }
 
-        // Detectar si falta la columna codigo_qr en variantes
-        const sampleVars = sorted.flatMap((p) => p.variantes || []);
-        if (sampleVars.length > 0 && !('codigo_qr' in sampleVars[0])) {
-          setMissingQrColumn(true);
-        } else {
-          setMissingQrColumn(false);
-        }
+      if (lotesRes.error && isMissingTableError(lotesRes.error)) {
+        setMissingLotesTable(true);
+        setLotes([]);
+      } else {
+        setMissingLotesTable(false);
+        setLotes((lotesRes.data as LoteInventario[]) || []);
       }
     } catch (err) {
-      console.error('Error cargando catálogo QR:', err);
+      console.error('Error cargando catálogo QR por lotes:', err);
     } finally {
       setLoading(false);
     }
   };
 
-  const totalSinCodigo = useMemo(() => {
-    return productos.reduce(
-      (acc, p) => acc + (p.variantes?.filter((v) => !v.codigo_qr).length || 0),
-      0
-    );
-  }, [productos]);
-
-  const handleAsignarTodosFaltantes = async () => {
-    const allVars = productos.flatMap((p) => p.variantes || []);
-    if (allVars.length === 0) return;
-
-    setGeneratingCodes(true);
-    try {
-      const res = await ensureVariantesQrCodes(allVars);
-      if (res.missingColumn) {
-        setMissingQrColumn(true);
-        alert(
-          'Aún falta agregar la columna codigo_qr en Supabase (Sección 19 de supabase_schema.sql).'
-        );
-        return;
-      }
-      await loadCatalog();
-      if (res.assignedCount > 0) {
-        alert(`Se asignaron ${res.assignedCount} códigos QR únicos (CP-XXXX) correctamente.`);
-      } else {
-        alert('Todas las tallas del inventario ya tienen código QR asignado.');
-      }
-    } catch (err: any) {
-      alert('Error generando códigos QR: ' + err.message);
-    } finally {
-      setGeneratingCodes(false);
+  const lotesByVariante = useMemo(() => {
+    const map = new Map<string, LoteInventario[]>();
+    for (const l of lotes) {
+      if (!mostrarAgotados && (Number(l.cantidad_disponible) || 0) <= 0) continue;
+      if (selectedAnio !== 'todos' && String(l.anio_lote) !== selectedAnio) continue;
+      const list = map.get(l.variante_id) || [];
+      list.push(l);
+      map.set(l.variante_id, list);
     }
-  };
+    return map;
+  }, [lotes, mostrarAgotados, selectedAnio]);
 
-  // Asegura que una variante tenga código antes de meterla en la cola
-  const resolveAndAddToQueue = async (
-    itemsToAdd: { producto: Producto; variante: Variante; cantidad: number }[]
+  const aniosDisponibles = useMemo(() => {
+    const set = new Set<number>();
+    for (const l of lotes) {
+      if (l.anio_lote) set.add(l.anio_lote);
+    }
+    return Array.from(set).sort((a, b) => b - a);
+  }, [lotes]);
+
+  const addLotesToQueue = (
+    itemsToAdd: {
+      producto: Producto;
+      talla: string;
+      lote: LoteInventario;
+      cantidad: number;
+    }[]
   ) => {
     const validItems = itemsToAdd.filter((i) => i.cantidad > 0);
     if (validItems.length === 0) return;
 
-    const missingVars = validItems
-      .map((i) => i.variante)
-      .filter((v) => !v.codigo_qr);
-
-    let assignedMap: Record<string, string> = {};
-    if (missingVars.length > 0) {
-      try {
-        const res = await ensureVariantesQrCodes(missingVars);
-        if (res.missingColumn) {
-          setMissingQrColumn(true);
-          alert(
-            'Primero ejecuta la Sección 19 de supabase_schema.sql en Supabase para guardar códigos QR permanentes por talla.'
-          );
-          return;
-        }
-        assignedMap = res.codeById;
-        await loadCatalog();
-      } catch (err: any) {
-        alert('Error asignando código QR: ' + err.message);
-        return;
-      }
-    }
-
     setCola((prev) => {
       const next = [...prev];
       for (const entry of validItems) {
-        const codigoQr = entry.variante.codigo_qr || assignedMap[entry.variante.id];
-        if (!codigoQr) continue;
-
-        const existingIdx = next.findIndex((q) => q.varianteId === entry.variante.id);
+        const existingIdx = next.findIndex((q) => q.loteId === entry.lote.id);
         if (existingIdx >= 0) {
           next[existingIdx] = {
             ...next[existingIdx],
@@ -187,12 +192,12 @@ export const QrGeneratorModule: React.FC = () => {
           };
         } else {
           next.push({
-            queueId: `${entry.variante.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            varianteId: entry.variante.id,
-            codigoQr,
+            queueId: `${entry.lote.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            loteId: entry.lote.id,
+            codigoLote: entry.lote.codigo_lote,
             colegioNombre: entry.producto.colegios?.nombre || 'General',
             productoNombre: entry.producto.nombre,
-            talla: entry.variante.talla,
+            talla: entry.talla,
             cantidad: entry.cantidad,
           });
         }
@@ -206,6 +211,14 @@ export const QrGeneratorModule: React.FC = () => {
     return productos.filter((p) => {
       const matchCol = selectedColegio === 'todos' || p.colegio_id === selectedColegio;
       const matchCat = selectedCategoria === 'todas' || p.categoria_id === selectedCategoria;
+
+      const tieneLotesFiltrados = (p.variantes || []).some(
+        (v) => (lotesByVariante.get(v.id)?.length || 0) > 0
+      );
+      if (!tieneLotesFiltrados && (selectedAnio !== 'todos' || !q)) {
+        return false;
+      }
+
       const matchSearch =
         !q ||
         p.nombre.toLowerCase().includes(q) ||
@@ -213,11 +226,13 @@ export const QrGeneratorModule: React.FC = () => {
         (p.variantes || []).some(
           (v) =>
             v.talla.toLowerCase().includes(q) ||
-            (v.codigo_qr || '').toLowerCase().includes(q)
+            (lotesByVariante.get(v.id) || []).some((l) =>
+              l.codigo_lote.toLowerCase().includes(q)
+            )
         );
       return matchCol && matchCat && matchSearch;
     });
-  }, [productos, selectedColegio, selectedCategoria, searchQuery]);
+  }, [productos, selectedColegio, selectedCategoria, selectedAnio, searchQuery, lotesByVariante]);
 
   // Expandir cola manteniendo orden estricto (izquierda a derecha, arriba a abajo)
   const expandedLabels: ExpandedLabel[] = useMemo(() => {
@@ -226,7 +241,7 @@ export const QrGeneratorModule: React.FC = () => {
       const qty = Math.max(0, Math.min(500, item.cantidad));
       for (let i = 0; i < qty; i++) {
         out.push({
-          codigoQr: item.codigoQr,
+          codigoLote: item.codigoLote,
           colegioNombre: item.colegioNombre,
           productoNombre: item.productoNombre,
           talla: item.talla,
@@ -236,9 +251,9 @@ export const QrGeneratorModule: React.FC = () => {
     return out;
   }, [cola]);
 
-  // Generar imágenes PNG DataURL nítidas para cada código único en la cola
+  // Generar imágenes PNG DataURL nítidas para cada código de lote único
   useEffect(() => {
-    const uniqueCodes = Array.from(new Set(cola.map((c) => c.codigoQr))).filter(
+    const uniqueCodes = Array.from(new Set(cola.map((c) => c.codigoLote))).filter(
       (code) => code && !qrDataUrls[code]
     );
     if (uniqueCodes.length === 0) return;
@@ -292,7 +307,7 @@ export const QrGeneratorModule: React.FC = () => {
     });
   };
 
-  // Descargar PDF tamaño Carta exacto (215.9 x 279.4 mm), izquierda -> derecha, arriba -> abajo
+  // Descargar PDF tamaño Carta exacto (215.9 x 279.4 mm)
   const handleDescargarPdf = async () => {
     if (expandedLabels.length === 0) return;
     setGeneratingPdf(true);
@@ -313,9 +328,8 @@ export const QrGeneratorModule: React.FC = () => {
       const cellW = (pageW - marginX * 2 - gapX * (cols - 1)) / cols;
       const cellH = (pageH - marginY * 2 - gapY * (rows - 1)) / rows;
 
-      // Asegurar todas las imágenes QR generadas
       const imgCache: Record<string, string> = { ...qrDataUrls };
-      const uniqueCodes = Array.from(new Set(expandedLabels.map((l) => l.codigoQr)));
+      const uniqueCodes = Array.from(new Set(expandedLabels.map((l) => l.codigoLote)));
       for (const code of uniqueCodes) {
         if (!imgCache[code]) {
           imgCache[code] = await QRCode.toDataURL(code, {
@@ -331,39 +345,36 @@ export const QrGeneratorModule: React.FC = () => {
           doc.addPage('letter', 'portrait');
         }
         const slot = idx % perPage;
-        const colIdx = slot % cols; // izquierda a derecha
-        const rowIdx = Math.floor(slot / cols); // arriba a abajo
+        const colIdx = slot % cols;
+        const rowIdx = Math.floor(slot / cols);
 
         const x = marginX + colIdx * (cellW + gapX);
         const y = marginY + rowIdx * (cellH + gapY);
 
-        // Borde guía punteado suave para recortar
         doc.setDrawColor(190, 196, 206);
         doc.setLineWidth(0.2);
         doc.setLineDashPattern([1.2, 1.2], 0);
         doc.rect(x, y, cellW, cellH);
         doc.setLineDashPattern([], 0);
 
-        // Dibujo QR a la izquierda dentro de la celda
         const qrSize = Math.min(cellH - 4, cols === 3 ? 25 : 19.5);
         const qrX = x + 2;
         const qrY = y + (cellH - qrSize) / 2;
 
-        if (imgCache[lbl.codigoQr]) {
-          doc.addImage(imgCache[lbl.codigoQr], 'PNG', qrX, qrY, qrSize, qrSize);
+        if (imgCache[lbl.codigoLote]) {
+          doc.addImage(imgCache[lbl.codigoLote], 'PNG', qrX, qrY, qrSize, qrSize);
         }
 
-        // Identificadores legibles a la derecha del QR (sin precio)
         const textX = qrX + qrSize + 2;
         const textMaxW = Math.max(10, x + cellW - textX - 1.5);
         let cursorY = y + (cols === 3 ? 5.5 : 4.5);
 
-        // Código corto en negrita
+        // Código corto del lote en negrita (ej. 26-0015)
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(cols === 3 ? 9 : 7.5);
+        doc.setFontSize(cols === 3 ? 10 : 8.2);
         doc.setTextColor(15, 23, 42);
-        doc.text(lbl.codigoQr, textX, cursorY);
-        cursorY += cols === 3 ? 4 : 3.2;
+        doc.text(lbl.codigoLote, textX, cursorY);
+        cursorY += cols === 3 ? 4.2 : 3.4;
 
         // Colegio
         doc.setFont('helvetica', 'bold');
@@ -381,7 +392,7 @@ export const QrGeneratorModule: React.FC = () => {
         doc.text(prodLines, textX, cursorY);
         cursorY += prodLines.length * (cols === 3 ? 3 : 2.4) + 0.5;
 
-        // Talla destacada
+        // Talla destacada (sin precio ni costo)
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(cols === 3 ? 8.5 : 7);
         doc.setTextColor(15, 23, 42);
@@ -389,7 +400,7 @@ export const QrGeneratorModule: React.FC = () => {
       });
 
       const fecha = new Date().toISOString().slice(0, 10);
-      doc.save(`etiquetas_qr_carta_${fecha}.pdf`);
+      doc.save(`etiquetas_qr_lotes_${fecha}.pdf`);
     } catch (err: any) {
       alert('Error generando el PDF: ' + (err?.message || err));
     } finally {
@@ -418,30 +429,14 @@ export const QrGeneratorModule: React.FC = () => {
         <div>
           <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
             <QrCode className="w-6 h-6 text-blue-600" />
-            <span>Generador de Etiquetas QR (Hoja Carta)</span>
+            <span>Etiquetas QR por Lote (Formato Corto AA-NNNN)</span>
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Genera códigos QR únicos por prenda y talla para imprimir o exportar en PDF (orden izquierda a derecha, sin precio).
+            Cada lote lleva su código corto (ej. <strong>26-0015</strong>) para trazabilidad exacta de costo y calidad. Sin precio impreso.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={generatingCodes}
-            onClick={handleAsignarTodosFaltantes}
-            className="flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-bold transition-colors disabled:opacity-50"
-          >
-            <Sparkles className="w-4 h-4 text-indigo-600" />
-            <span>
-              {generatingCodes
-                ? 'Asignando...'
-                : totalSinCodigo > 0
-                  ? `Asignar Códigos QR (${totalSinCodigo} pendientes)`
-                  : 'Todos con Código QR'}
-            </span>
-          </button>
-
           <button
             type="button"
             disabled={expandedLabels.length === 0 || generatingPdf}
@@ -464,26 +459,22 @@ export const QrGeneratorModule: React.FC = () => {
         </div>
       </div>
 
-      {/* Aviso si falta migración SQL Sección 19 */}
-      {missingQrColumn && (
-        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 text-xs text-amber-950 space-y-2 print:hidden">
-          <div className="flex items-center gap-2 font-black text-amber-900">
-            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>Falta habilitar la columna `codigo_qr` en Supabase (Sección 19 de supabase_schema.sql):</span>
+      {/* Aviso si falta migración SQL Sección 25 */}
+      {missingLotesTable && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 text-xs text-amber-950 flex items-start gap-2.5 print:hidden">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <strong>Falta ejecutar la migración de Lotes (Sección 25) en Supabase:</strong> Ejecuta el bloque{' '}
+            <strong>Sección 25</strong> de <code className="bg-amber-100 px-1 py-0.5 rounded font-bold">supabase_schema.sql</code> para habilitar la tabla <code className="bg-amber-100 px-1 py-0.5 rounded font-bold">lotes_inventario</code> y los códigos cortos por lote.
           </div>
-          <pre className="bg-white/90 border border-amber-200 rounded-xl p-2.5 font-mono text-[11px] overflow-x-auto">
-{`ALTER TABLE variantes ADD COLUMN IF NOT EXISTS codigo_qr TEXT;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_qr) WHERE codigo_qr IS NOT NULL;`}
-          </pre>
         </div>
       )}
 
-      {/* Grid Principal: Izquierda Catálogo / Derecha Cola */}
+      {/* Grid Principal: Izquierda Lotes por Prenda / Derecha Cola */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start print:hidden">
-        {/* Catálogo de Prendas y Tallas */}
         <div className="lg:col-span-7 space-y-4">
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5">
               <div className="relative">
                 <School className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <select
@@ -491,7 +482,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
                   onChange={(e) => setSelectedColegio(e.target.value)}
                   className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
                 >
-                  <option value="todos">Todos los Colegios ({colegios.length})</option>
+                  <option value="todos">Todos los Colegios</option>
                   {colegios.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.nombre}
@@ -507,7 +498,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
                   onChange={(e) => setSelectedCategoria(e.target.value)}
                   className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
                 >
-                  <option value="todas">Todas las Categorías</option>
+                  <option value="todas">Categorías</option>
                   {categorias.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.nombre}
@@ -517,10 +508,26 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
               </div>
 
               <div className="relative">
+                <Calendar className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <select
+                  value={selectedAnio}
+                  onChange={(e) => setSelectedAnio(e.target.value)}
+                  className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700"
+                >
+                  <option value="todos">Todos los años</option>
+                  {aniosDisponibles.map((y) => (
+                    <option key={y} value={String(y)}>
+                      Lotes {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="relative">
                 <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Buscar prenda, talla o CP-..."
+                  placeholder="Prenda, talla o 26-0015..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800"
@@ -528,46 +535,74 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
               </div>
             </div>
 
-            {filteredProductos.length > 0 && (
-              <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-600 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mostrarAgotados}
+                  onChange={(e) => setMostrarAgotados(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-600"
+                />
+                Mostrar lotes agotados
+              </label>
+
+              {filteredProductos.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
-                    const batch: { producto: Producto; variante: Variante; cantidad: number }[] = [];
+                    const batch: {
+                      producto: Producto;
+                      talla: string;
+                      lote: LoteInventario;
+                      cantidad: number;
+                    }[] = [];
                     for (const p of filteredProductos) {
                       for (const v of p.variantes || []) {
-                        if (v.stock > 0) {
-                          batch.push({ producto: p, variante: v, cantidad: v.stock });
+                        for (const lt of lotesByVariante.get(v.id) || []) {
+                          if (lt.cantidad_disponible > 0) {
+                            batch.push({
+                              producto: p,
+                              talla: v.talla,
+                              lote: lt,
+                              cantidad: lt.cantidad_disponible,
+                            });
+                          }
                         }
                       }
                     }
                     if (batch.length === 0) {
-                      alert('Las prendas filtradas no tienen stock positivo.');
+                      alert('No hay lotes con stock disponible en este filtro.');
                       return;
                     }
-                    resolveAndAddToQueue(batch);
+                    addLotesToQueue(batch);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-[11px] font-bold"
                 >
                   <Layers className="w-3.5 h-3.5" />
-                  <span>Agregar todo lo visible según stock actual</span>
+                  <span>Agregar todos los lotes con stock</span>
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
 
           {loading ? (
             <div className="bg-white rounded-3xl p-12 text-center text-slate-400 border border-slate-200 text-xs">
-              Cargando prendas y tallas...
+              Cargando lotes del inventario...
             </div>
           ) : filteredProductos.length === 0 ? (
-            <div className="bg-white rounded-3xl p-10 text-center text-slate-500 border border-slate-200 text-xs">
-              No se encontraron prendas con este filtro.
+            <div className="bg-white rounded-3xl p-10 text-center text-slate-500 border border-slate-200 text-xs space-y-1">
+              <p className="font-bold text-slate-700">No hay lotes para mostrar con este filtro.</p>
+              <p>Crea prendas o ingresa un lote desde Inventario para generar sus códigos cortos (ej. 26-0001).</p>
             </div>
           ) : (
             <div className="space-y-3 max-h-[65vh] overflow-y-auto pr-1">
               {filteredProductos.map((prod) => {
                 const style = getColegioColorStyle(prod.colegios?.color_tema);
+                const lotesProd = (prod.variantes || []).flatMap((v) =>
+                  (lotesByVariante.get(v.id) || []).map((lt) => ({ v, lt }))
+                );
+                if (lotesProd.length === 0) return null;
+
                 return (
                   <div
                     key={prod.id}
@@ -581,48 +616,50 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
                         <h3 className="text-sm font-bold text-slate-900 mt-1">{prod.nombre}</h3>
                       </div>
 
-                      {(prod.variantes?.length || 0) > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const items = (prod.variantes || [])
-                              .filter((v) => v.stock > 0)
-                              .map((v) => ({ producto: prod, variante: v, cantidad: v.stock }));
-                            if (items.length === 0) {
-                              alert('Esta prenda no tiene stock positivo; agrega tallas manualmente abajo.');
-                              return;
-                            }
-                            resolveAndAddToQueue(items);
-                          }}
-                          className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 text-blue-700 text-[11px] font-bold"
-                        >
-                          + Todas según stock
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const items = lotesProd
+                            .filter((x) => x.lt.cantidad_disponible > 0)
+                            .map((x) => ({
+                              producto: prod,
+                              talla: x.v.talla,
+                              lote: x.lt,
+                              cantidad: x.lt.cantidad_disponible,
+                            }));
+                          if (items.length === 0) {
+                            alert('Esta prenda no tiene lotes con unidades disponibles.');
+                            return;
+                          }
+                          addLotesToQueue(items);
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-blue-50 border border-slate-200 text-blue-700 text-[11px] font-bold"
+                      >
+                        + Todos los lotes
+                      </button>
                     </div>
 
                     <div className="divide-y divide-slate-200/70 bg-white/90 rounded-xl border border-slate-200/80">
-                      {(prod.variantes || []).map((v) => {
-                        const qtyVal = qtyInputs[v.id] ?? '1';
+                      {lotesProd.map(({ v, lt }) => {
+                        const qtyVal = qtyInputs[lt.id] ?? String(Math.max(1, lt.cantidad_disponible));
                         return (
                           <div
-                            key={v.id}
+                            key={lt.id}
                             className="p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                           >
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-black text-xs text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
+                                {lt.codigo_lote}
+                              </span>
                               <span className="font-bold text-slate-900 bg-slate-100 px-2 py-0.5 rounded">
                                 Talla {v.talla}
                               </span>
-                              <span className="text-slate-500">Stock: {v.stock}</span>
-                              {v.codigo_qr ? (
-                                <span className="font-mono font-bold text-[11px] text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
-                                  {v.codigo_qr}
-                                </span>
-                              ) : (
-                                <span className="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
-                                  Se asignará CP-...
-                                </span>
-                              )}
+                              <span className="text-slate-600 font-semibold">
+                                {lt.cantidad_disponible} disp.
+                              </span>
+                              <span className="text-[10px] text-slate-400">
+                                {formatDate(lt.created_at)}
+                              </span>
                             </div>
 
                             <div className="flex items-center gap-1.5">
@@ -632,17 +669,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
                                 max="500"
                                 value={qtyVal}
                                 onChange={(e) =>
-                                  setQtyInputs((prev) => ({ ...prev, [v.id]: e.target.value }))
+                                  setQtyInputs((prev) => ({ ...prev, [lt.id]: e.target.value }))
                                 }
                                 className="w-16 px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-center font-bold text-slate-800"
                               />
                               <button
                                 type="button"
                                 onClick={() =>
-                                  resolveAndAddToQueue([
+                                  addLotesToQueue([
                                     {
                                       producto: prod,
-                                      variante: v,
+                                      talla: v.talla,
+                                      lote: lt,
                                       cantidad: Math.max(1, parseInt(qtyVal || '1', 10) || 1),
                                     },
                                   ])
@@ -652,18 +690,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
                                 <Plus className="w-3 h-3" />
                                 <span>Agregar</span>
                               </button>
-                              {v.stock > 0 && (
+                              {lt.cantidad_disponible > 0 && (
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    resolveAndAddToQueue([
-                                      { producto: prod, variante: v, cantidad: v.stock },
+                                    addLotesToQueue([
+                                      {
+                                        producto: prod,
+                                        talla: v.talla,
+                                        lote: lt,
+                                        cantidad: lt.cantidad_disponible,
+                                      },
                                     ])
                                   }
                                   className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px]"
-                                  title="Agregar igual al stock actual"
+                                  title="Agregar igual a las unidades disponibles de este lote"
                                 >
-                                  Stock ({v.stock})
+                                  Disp. ({lt.cantidad_disponible})
                                 </button>
                               )}
                             </div>
@@ -686,7 +729,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
                 Cola de Impresión ({expandedLabels.length} etiquetas)
               </h3>
               <p className="text-[11px] text-slate-500">
-                {paginatedSheets.length} hoja(s) Carta • Orden estricto izq. a der., arriba a abajo
+                {paginatedSheets.length} hoja(s) Carta • Orden izq. a der., arriba a abajo
               </p>
             </div>
             {cola.length > 0 && (
@@ -700,7 +743,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
             )}
           </div>
 
-          {/* Selector de Tamaño / Densidad Carta */}
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -730,7 +772,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
 
           {cola.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-2xl">
-              Agrega prendas desde la izquierda para armar tus hojas Carta de códigos QR.
+              Agrega lotes desde la izquierda para armar tus hojas Carta de etiquetas QR.
             </div>
           ) : (
             <div className="space-y-2 max-h-[45vh] overflow-y-auto pr-1">
@@ -741,8 +783,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono font-bold text-[11px] text-indigo-700">
-                        {item.codigoQr}
+                      <span className="font-mono font-black text-[11px] text-indigo-700">
+                        {item.codigoLote}
                       </span>
                       <span className="text-[10px] text-slate-500 truncate">
                         · {item.colegioNombre}
@@ -805,7 +847,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
         </div>
       </div>
 
-      {/* PREVISUALIZACIÓN E IMPRESIÓN EN HOJA CARTA (visible en pantalla y en @media print) */}
+      {/* PREVISUALIZACIÓN E IMPRESIÓN EN HOJA CARTA */}
       {paginatedSheets.length > 0 && (
         <div id="qr-print-area" className="space-y-6">
           <div className="flex items-center justify-between print:hidden">
@@ -836,10 +878,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
                     }`}
                   >
                     <div className="shrink-0">
-                      {qrDataUrls[lbl.codigoQr] ? (
+                      {qrDataUrls[lbl.codigoLote] ? (
                         <img
-                          src={qrDataUrls[lbl.codigoQr]}
-                          alt={lbl.codigoQr}
+                          src={qrDataUrls[lbl.codigoLote]}
+                          alt={lbl.codigoLote}
                           className={cols === 3 ? 'w-[24mm] h-[24mm]' : 'w-[18.5mm] h-[18.5mm]'}
                         />
                       ) : (
@@ -847,8 +889,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_variantes_codigo_qr ON variantes (codigo_q
                       )}
                     </div>
                     <div className="min-w-0 flex-1 leading-tight space-y-0.5">
-                      <div className={`font-mono font-black text-slate-900 ${cols === 3 ? 'text-[11px]' : 'text-[9.5px]'}`}>
-                        {lbl.codigoQr}
+                      <div className={`font-mono font-black text-slate-900 ${cols === 3 ? 'text-[12px]' : 'text-[10px]'}`}>
+                        {lbl.codigoLote}
                       </div>
                       <div className={`font-bold uppercase text-blue-700 truncate ${cols === 3 ? 'text-[8.5px]' : 'text-[7.5px]'}`}>
                         {lbl.colegioNombre}

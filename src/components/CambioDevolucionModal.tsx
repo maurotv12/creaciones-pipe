@@ -34,7 +34,7 @@ import {
   sortVariantes,
 } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
-import { buscarVariantePorQr, normalizeScannedQr } from '@/lib/qrHelper';
+import { buscarLoteOVariantePorQr, isCodigoLoteFormat, normalizeScannedQr } from '@/lib/qrHelper';
 import { useAuth } from '@/lib/authContext';
 import { PinLoginModal } from './PinLoginModal';
 import { TicketData } from './TicketImpresion';
@@ -65,6 +65,8 @@ interface ReturnSelection {
 interface ReplacementItem {
   varianteId: string;
   productoId: string;
+  loteId?: string | null;
+  codigoLote?: string | null;
   nombreProducto: string;
   talla: string;
   precioUnitario: number;
@@ -104,23 +106,34 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
 
     let foundProd: Producto | undefined;
     let foundVar: Variante | undefined;
+    let foundLote: { id: string; codigo_lote: string; cantidad_disponible: number } | null = null;
 
-    for (const p of productos) {
-      const m = (p.variantes || []).find(
-        (v) => (v.codigo_qr && v.codigo_qr.toUpperCase() === normalized.toUpperCase()) || v.id === normalized
-      );
-      if (m) {
-        foundProd = p;
-        foundVar = m;
-        break;
-      }
-    }
-
-    if (!foundProd || !foundVar) {
-      const res = await buscarVariantePorQr(normalized, { includeInactive: true });
+    if (isCodigoLoteFormat(normalized)) {
+      const res = await buscarLoteOVariantePorQr(normalized, { includeInactive: true });
       if (res) {
         foundProd = res.producto;
         foundVar = res.variante;
+        foundLote = res.lote || null;
+      }
+    } else {
+      for (const p of productos) {
+        const m = (p.variantes || []).find(
+          (v) => (v.codigo_qr && v.codigo_qr.toUpperCase() === normalized.toUpperCase()) || v.id === normalized
+        );
+        if (m) {
+          foundProd = p;
+          foundVar = m;
+          break;
+        }
+      }
+
+      if (!foundProd || !foundVar) {
+        const res = await buscarLoteOVariantePorQr(normalized, { includeInactive: true });
+        if (res) {
+          foundProd = res.producto;
+          foundVar = res.variante;
+          foundLote = res.lote || null;
+        }
       }
     }
 
@@ -143,20 +156,20 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
       updateReturnQty(retMatch.detalleId, 1);
       setQrFeedback({
         ok: true,
-        message: `Devuelta +1 ${retMatch.nombreProducto} (T.${retMatch.talla})`,
+        message: `Devuelta +1 ${retMatch.nombreProducto} (T.${retMatch.talla})${foundLote ? ` [Lote ${foundLote.codigo_lote}]` : ''}`,
       });
     } else if (qrScanTarget === 'reemplazo') {
-      if (foundVar.stock <= 0) {
+      if (foundVar.stock <= 0 || (foundLote && foundLote.cantidad_disponible <= 0)) {
         setQrFeedback({
           ok: false,
-          message: `Sin stock disponible para ${foundProd.nombre} (T.${foundVar.talla}).`,
+          message: `Sin stock disponible para ${foundProd.nombre} (T.${foundVar.talla})${foundLote ? ` en lote ${foundLote.codigo_lote}` : ''}.`,
         });
         return;
       }
-      addReplacementVariante(foundProd, foundVar);
+      addReplacementVariante(foundProd, foundVar, foundLote);
       setQrFeedback({
         ok: true,
-        message: `Agregada +1 ${foundProd.nombre} (T.${foundVar.talla}) para cambio`,
+        message: `Agregada +1 ${foundProd.nombre} (T.${foundVar.talla})${foundLote ? ` [Lote ${foundLote.codigo_lote}]` : ''} para cambio`,
       });
     }
   };
@@ -349,20 +362,31 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
     );
   };
 
-  const addReplacementVariante = (producto: Producto, variante: Variante) => {
+  const addReplacementVariante = (
+    producto: Producto,
+    variante: Variante,
+    lote?: { id: string; codigo_lote: string; cantidad_disponible: number } | null
+  ) => {
     if (variante.stock <= 0) return;
+    if (lote && lote.cantidad_disponible <= 0) return;
     const colegioLabel = producto.colegios?.nombre
       ? ` (${producto.colegios.nombre})`
       : '';
     const fullName = `${producto.nombre}${colegioLabel}`;
+    const maxDisp = lote ? Math.min(variante.stock, lote.cantidad_disponible) : variante.stock;
 
     setReplacementItems((prev) => {
       const existing = prev.find((i) => i.varianteId === variante.id);
       if (existing) {
-        if (existing.cantidad >= variante.stock) return prev;
+        if (existing.cantidad >= Math.min(existing.stockDisponible, maxDisp)) return prev;
         return prev.map((i) =>
           i.varianteId === variante.id
-            ? { ...i, cantidad: i.cantidad + 1 }
+            ? {
+                ...i,
+                cantidad: i.cantidad + 1,
+                loteId: lote?.id || i.loteId || null,
+                codigoLote: lote?.codigo_lote || i.codigoLote || null,
+              }
             : i
         );
       }
@@ -371,10 +395,12 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
         {
           varianteId: variante.id,
           productoId: producto.id,
+          loteId: lote?.id || null,
+          codigoLote: lote?.codigo_lote || null,
           nombreProducto: fullName,
           talla: variante.talla,
           precioUnitario: variante.precio,
-          stockDisponible: variante.stock,
+          stockDisponible: maxDisp,
           cantidad: 1,
         },
       ];
@@ -518,6 +544,8 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
           ? replacementItems.map((rep) => ({
               variante_id: rep.varianteId,
               producto_id: rep.productoId,
+              lote_id: rep.loteId || null,
+              codigo_lote: rep.codigoLote || null,
               nombre_producto: rep.nombreProducto,
               talla: rep.talla,
               cantidad: rep.cantidad,
@@ -560,123 +588,28 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
         throw ajusteErr;
       }
 
-      // 5. Procesar prendas devueltas según condición (Stock / Revisión-Arreglo / Pérdida Total + Kardex)
-      for (const ret of selectedReturns) {
-        let stockActual = 0;
-        let productoId = ret.productoId || '';
-        let costoUnitario = 0;
-
-        if (ret.varianteId) {
-          const { data: varRow } = await supabase
-            .from('variantes')
-            .select('stock, producto_id, costo_unitario')
-            .eq('id', ret.varianteId)
-            .single();
-
-          if (varRow) {
-            stockActual = varRow.stock || 0;
-            productoId = varRow.producto_id || '';
-            costoUnitario = Number(varRow.costo_unitario) || 0;
-          }
-        }
-
-        if (ret.condicion === 'buen_estado') {
-          const nuevoStock = stockActual + ret.cantidad;
-          if (ret.varianteId) {
-            await supabase
-              .from('variantes')
-              .update({ stock: nuevoStock })
-              .eq('id', ret.varianteId);
-
-            await registrarMovimientoInventario({
-              varianteId: ret.varianteId,
-              productoId,
-              productoNombre: ret.nombreProducto,
-              talla: ret.talla,
-              tipo: modo === 'cambio' ? 'entrada_cambio' : 'entrada_devolucion',
-              cantidad: ret.cantidad,
-              stockAnterior: stockActual,
-              stockNuevo: nuevoStock,
-              motivo: `${modo === 'cambio' ? 'Cambio' : 'Devolución'} ${numVentaFmt} (Buen estado) — ${motivo.trim()}`,
-              usuarioId: autorizador?.id || currentUser?.id,
-              usuarioNombre: autorizadorNombre,
-            });
-          }
-        } else {
-          // 'arreglo' o 'perdida_total': NO entra a stock vendible; va a prendas_revision y Kardex informativo
-          const estadoRevision =
-            ret.condicion === 'arreglo' ? 'pendiente_arreglo' : 'perdida_total';
-
-          await supabase.from('prendas_revision').insert({
-            venta_id: venta.id,
-            numero_venta: venta.numero_venta || null,
-            ajuste_id: ajusteData.id,
-            variante_id: ret.varianteId,
-            producto_id: productoId || null,
-            producto_nombre: ret.nombreProducto,
-            talla: ret.talla,
-            cantidad: ret.cantidad,
-            costo_unitario: costoUnitario,
-            estado: estadoRevision,
-            motivo: motivo.trim(),
-            registrado_por: autorizadorNombre,
-            resuelto_por: ret.condicion === 'perdida_total' ? autorizadorNombre : null,
-            resuelto_at:
-              ret.condicion === 'perdida_total' ? new Date().toISOString() : null,
-          });
-
-          if (ret.varianteId) {
-            await registrarMovimientoInventario({
-              varianteId: ret.varianteId,
-              productoId,
-              productoNombre: ret.nombreProducto,
-              talla: ret.talla,
-              tipo:
-                ret.condicion === 'arreglo'
-                  ? 'devolucion_arreglo'
-                  : 'devolucion_merma',
-              cantidad: 0,
-              stockAnterior: stockActual,
-              stockNuevo: stockActual,
-              motivo: `${ret.condicion === 'arreglo' ? 'Enviada a arreglo' : 'Pérdida total'} ${numVentaFmt} (${ret.cantidad} ud.) — ${motivo.trim()}`,
-              usuarioId: autorizador?.id || currentUser?.id,
-              usuarioNombre: autorizadorNombre,
-            });
-          }
-        }
-      }
-
-      // 6. Descontar stock de prendas nuevas entregadas en el cambio (leyendo stock fresco tras paso 5)
-      if (modo === 'cambio') {
-        for (const rep of replacementItems) {
-          const { data: freshRow } = await supabase
-            .from('variantes')
-            .select('stock, producto_id')
-            .eq('id', rep.varianteId)
-            .single();
-
-          const stockAnterior = freshRow ? Number(freshRow.stock) || 0 : rep.stockDisponible;
-          const nuevoStock = Math.max(0, stockAnterior - rep.cantidad);
-
-          await supabase
-            .from('variantes')
-            .update({ stock: nuevoStock })
-            .eq('id', rep.varianteId);
-
-          await registrarMovimientoInventario({
-            varianteId: rep.varianteId,
-            productoId: freshRow?.producto_id || rep.productoId,
-            productoNombre: rep.nombreProducto,
-            talla: rep.talla,
-            tipo: 'salida_cambio',
-            cantidad: -rep.cantidad,
-            stockAnterior,
-            stockNuevo: nuevoStock,
-            motivo: `Entrega por cambio ${numVentaFmt} — ${motivo.trim()}`,
-            usuarioId: autorizador?.id || currentUser?.id,
-            usuarioNombre: autorizadorNombre,
-          });
-        }
+      // 5 y 6. Procesar devoluciones (reingreso al lote/costo original o revisión/merma)
+      //        y salidas por cambio (lote exacto escaneado o FIFO automático) con Kardex valorizado
+      const invRes = await fetch('/api/inventario/lotes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'procesar_ajuste_venta',
+          venta_id: venta.id,
+          ajuste_id: ajusteData.id,
+          modo,
+          numero_venta: venta.numero_venta || null,
+          numero_venta_fmt: numVentaFmt,
+          motivo: motivo.trim(),
+          autorizado_por: autorizadorNombre,
+          autorizado_por_id: autorizador?.id || currentUser?.id,
+          devueltos: itemsDevueltosPayload,
+          entregados: itemsEntregadosPayload,
+        }),
+      });
+      if (!invRes.ok) {
+        const invJson = await invRes.json().catch(() => ({}));
+        console.warn('Aviso al procesar lotes del ajuste de venta:', invJson?.error);
       }
 
       // 7. Registrar movimiento físico en la caja actual abierta si hubo efectivo

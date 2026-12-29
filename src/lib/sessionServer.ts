@@ -211,8 +211,14 @@ export function setPinAuthCookie(res: NextResponse, req: NextRequest, token: str
 
 export function getServerSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  if (!serviceRoleKey && process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'Configuración insegura: la variable de entorno SUPABASE_SERVICE_ROLE_KEY es obligatoria en producción.'
+    );
+  }
   const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    serviceRoleKey ||
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
     process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
     '';

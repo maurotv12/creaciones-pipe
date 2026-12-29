@@ -51,21 +51,28 @@ const ALLOWED_TABLES = new Set([
   'prendas_revision',
   'clientes',
   'insumos',
+  'insumos_historial_precios',
   'fichas_tecnicas',
   'ficha_tecnica_items',
   'gastos_fijos',
+  'lotes_inventario',
+  'detalle_venta_lotes',
 ]);
 
 const ADMIN_ONLY_TABLES = new Set([
   'insumos',
+  'insumos_historial_precios',
   'fichas_tecnicas',
   'ficha_tecnica_items',
   'gastos_fijos',
+  'detalle_venta_lotes',
 ]);
 
 const SENSITIVE_COLUMNS_FOR_VENDEDOR = new Set([
   'costo_unitario',
   'costo_estimado',
+  'costo_total',
+  'ficha_snapshot',
 ]);
 
 const SAFE_COLUMN_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -313,57 +320,35 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // 7. Ventas
+  // 7. Ventas (las inserciones solo se permiten vía /api/pos/venta transaccional)
   if (table === 'ventas') {
-    if (action === 'delete') return forbidden();
-    if (action === 'insert' && !isAdmin && payload && typeof payload === 'object') {
-      payload = {
-        ...payload,
-        vendedor_id: auth.user.id,
-        vendedor_nombre: auth.user.nombre,
-        registrado_por_nombre: auth.user.nombre,
-      };
+    if (action === 'insert') {
+      return forbidden('Las ventas solo pueden registrarse a través de /api/pos/venta.');
     }
-    if (action === 'update' && !hasAdminPrivilege) {
-      return forbidden('Anular o modificar una venta requiere autorización de Administrador.');
+    if (action === 'delete') return forbidden();
+    if (action === 'update') {
+      if (!hasAdminPrivilege) {
+        return forbidden('Anular o modificar una venta requiere autorización de Administrador.');
+      }
+      if (!isAdmin) {
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          return forbidden();
+        }
+        const allowedKeys = new Set(['estado', 'motivo_anulacion', 'anulada_at', 'anulada_por']);
+        const keys = Object.keys(payload);
+        if (keys.length === 0 || keys.some((k) => !allowedKeys.has(k))) {
+          return forbidden('Solo el Administrador puede modificar otros campos de una venta.');
+        }
+      }
     }
   }
 
-  // 8. Detalles de Venta (validar descuentos con PIN y asegurar costo_unitario real en servidor)
+  // 8. Detalles de Venta (solo lectura; las inserciones se hacen dentro de registrar_venta_pos)
   if (table === 'detalles_venta') {
-    if (action === 'update' || action === 'delete') return forbidden();
-    if (action === 'insert' && payload) {
-      const rows: any[] = Array.isArray(payload) ? payload : [payload];
-
-      if (!hasAdminPrivilege) {
-        const tieneDescuento = rows.some((r) => Number(r?.descuento) > 0);
-        if (tieneDescuento) {
-          return forbidden('Aplicar descuentos manuales requiere PIN de Administrador.');
-        }
-      }
-
-      // Inyectar costo_unitario real desde variantes en el servidor para no perder trazabilidad
-      // aunque al vendedor no se le envíe el costo al navegador
-      const varianteIds = Array.from(
-        new Set(rows.map((r) => r?.variante_id).filter((id): id is string => Boolean(id)))
-      );
-      if (varianteIds.length > 0) {
-        const { data: varsCost } = await supabase
-          .from('variantes')
-          .select('id, costo_unitario')
-          .in('id', varianteIds);
-        const costMap = new Map<string, number>();
-        (varsCost || []).forEach((v: any) =>
-          costMap.set(v.id, Number(v.costo_unitario) || 0)
-        );
-        rows.forEach((r) => {
-          if (r && r.variante_id && (!isAdmin || !(Number(r.costo_unitario) > 0))) {
-            r.costo_unitario = costMap.get(r.variante_id) ?? 0;
-          }
-        });
-      }
-      payload = Array.isArray(body.payload) ? rows : rows[0];
+    if (action === 'insert') {
+      return forbidden('Los detalles de venta solo pueden registrarse a través de /api/pos/venta.');
     }
+    if (action === 'update' || action === 'delete') return forbidden();
   }
 
   // 9. Ajustes de Venta (cambios y devoluciones)
@@ -413,8 +398,18 @@ export async function POST(req: NextRequest) {
   // 14. Movimientos de Inventario (Kardex)
   if (table === 'movimientos_inventario') {
     if (action === 'update' || action === 'delete') return forbidden();
+    if (action === 'insert' && !hasAdminPrivilege) {
+      return forbidden('Registrar movimientos de inventario requiere permisos o PIN de Administrador.');
+    }
     if (action === 'select' && !isAdmin) {
       return forbidden('El historial Kardex es exclusivo del Administrador.');
+    }
+  }
+
+  // 15. Lotes de Inventario (lectura autenticada sin costos para vendedor; mutaciones solo Admin vía API dedicada)
+  if (table === 'lotes_inventario') {
+    if (action !== 'select' && !isAdmin) {
+      return forbidden('Solo el Administrador puede modificar lotes de inventario.');
     }
   }
 

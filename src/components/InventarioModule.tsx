@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Plus,
   Package,
@@ -28,8 +29,8 @@ import {
   QrCode
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { Colegio, Categoria, Producto, Variante, MovimientoInventario, PrendaRevision, FichaTecnica } from '@/lib/types';
-import { formatCurrency, formatDateTime, sortVariantes, formatNumeroVenta } from '@/lib/formatters';
+import { Colegio, Categoria, Producto, Variante, MovimientoInventario, PrendaRevision, FichaTecnica, LoteInventario } from '@/lib/types';
+import { formatCurrency, formatDate, formatDateTime, sortVariantes, formatNumeroVenta } from '@/lib/formatters';
 import { registrarMovimientoInventario } from '@/lib/kardex';
 import { exportToCsv } from '@/lib/exportCsv';
 import { ensureVariantesQrCodes, buscarVariantePorQr, normalizeScannedQr } from '@/lib/qrHelper';
@@ -185,6 +186,8 @@ const AsistenteCosto: React.FC<AsistenteCostoProps> = ({ tipoOrigen, onAplicarCo
 };
 
 export const InventarioModule: React.FC = () => {
+  const router = useRouter();
+  const currentYear = new Date().getFullYear();
   const [colegios, setColegios] = useState<Colegio[]>([]);
   const [categorias, setCategorias] = useState<Categoria[]>([]);
   const [productos, setProductos] = useState<Producto[]>([]);
@@ -195,13 +198,37 @@ export const InventarioModule: React.FC = () => {
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [highlightedVarianteId, setHighlightedVarianteId] = useState<string | null>(null);
   const [fichasByVariante, setFichasByVariante] = useState<Map<string, FichaTecnica>>(new Map());
+  const [lotesActivos, setLotesActivos] = useState<LoteInventario[]>([]);
+  const [lotesTablaFaltante, setLotesTablaFaltante] = useState(false);
 
   // Modal Ingreso Masivo de Lote por Prenda (Tabla de todas sus tallas)
   const [loteProducto, setLoteProducto] = useState<Producto | null>(null);
   const [loteCantidades, setLoteCantidades] = useState<Record<string, string>>({});
   const [loteCostos, setLoteCostos] = useState<Record<string, string>>({});
+  const [loteAnio, setLoteAnio] = useState<number>(currentYear);
   const [loteMotivo, setLoteMotivo] = useState('');
   const [savingLote, setSavingLote] = useState(false);
+
+  // Modal de éxito con salto directo a imprimir etiquetas QR del lote recién creado
+  const [lotesCreadosModal, setLotesCreadosModal] = useState<
+    {
+      loteId: string;
+      codigoLote: string;
+      colegioNombre: string;
+      productoNombre: string;
+      talla: string;
+      cantidad: number;
+    }[]
+  >([]);
+
+  // Modal Detalle Histórico de Lote (receta congelada ficha_snapshot y asignación de costo si está en $0)
+  const [selectedLoteDetalle, setSelectedLoteDetalle] = useState<{
+    lote: LoteInventario;
+    producto: Producto;
+    variante: Variante;
+  } | null>(null);
+  const [loteDetalleCostoInput, setLoteDetalleCostoInput] = useState('');
+  const [savingLoteCostoCero, setSavingLoteCostoCero] = useState(false);
 
   const { isAdmin, currentUser } = useAuth();
   const [showAdminPinModal, setShowAdminPinModal] = useState(false);
@@ -219,14 +246,15 @@ export const InventarioModule: React.FC = () => {
   const [prodNombre, setProdNombre] = useState('');
   const [prodDescripcion, setProdDescripcion] = useState('');
   const [prodTipoOrigen, setProdTipoOrigen] = useState<'confeccion_propia' | 'reventa'>('confeccion_propia');
+  const [prodAnioLote, setProdAnioLote] = useState<number>(currentYear);
 
-  // Tallas para el nuevo producto
+  // Tallas para el nuevo producto (por defecto stock 0 para confección propia, para congelar costo desde Ficha Técnica al ingresar lote)
   const [variantesForm, setVariantesForm] = useState<
     { talla: string; precio: string; costo: string; stock: string; stockMinimo: string }[]
   >([
-    { talla: 'Talla 8', precio: '32000', costo: '', stock: '5', stockMinimo: '2' },
-    { talla: 'Talla 10', precio: '34000', costo: '', stock: '5', stockMinimo: '2' },
-    { talla: 'Talla 12', precio: '36000', costo: '', stock: '5', stockMinimo: '2' },
+    { talla: 'Talla 8', precio: '32000', costo: '', stock: '0', stockMinimo: '2' },
+    { talla: 'Talla 10', precio: '34000', costo: '', stock: '0', stockMinimo: '2' },
+    { talla: 'Talla 12', precio: '36000', costo: '', stock: '0', stockMinimo: '2' },
   ]);
 
   // Modal para agregar talla a prenda existente
@@ -236,6 +264,7 @@ export const InventarioModule: React.FC = () => {
   const [nuevaTallaCosto, setNuevaTallaCosto] = useState('');
   const [nuevaTallaStock, setNuevaTallaStock] = useState('5');
   const [nuevaTallaMinimo, setNuevaTallaMinimo] = useState('2');
+  const [nuevaTallaAnioLote, setNuevaTallaAnioLote] = useState<number>(currentYear);
 
   // Modal editar prenda existente (Solo Admin, doble confirmación al cambiar colegio)
   const [editingProducto, setEditingProducto] = useState<Producto | null>(null);
@@ -265,6 +294,8 @@ export const InventarioModule: React.FC = () => {
   } | null>(null);
   const [stockModo, setStockModo] = useState<'sumar' | 'fijar'>('sumar');
   const [stockCantidadInput, setStockCantidadInput] = useState('');
+  const [stockCostoLote, setStockCostoLote] = useState('');
+  const [stockAnioLote, setStockAnioLote] = useState<number>(currentYear);
   const [stockMotivo, setStockMotivo] = useState('');
   const [savingStock, setSavingStock] = useState(false);
 
@@ -282,6 +313,40 @@ export const InventarioModule: React.FC = () => {
   const [revisionFiltro, setRevisionFiltro] = useState<'pendiente_arreglo' | 'todas'>('pendiente_arreglo');
   const [resolvingRevisionId, setResolvingRevisionId] = useState<string | null>(null);
 
+  const lotesByVariante = useMemo(() => {
+    const map = new Map<string, LoteInventario[]>();
+    for (const l of lotesActivos) {
+      const list = map.get(l.variante_id) || [];
+      list.push(l);
+      map.set(l.variante_id, list);
+    }
+    return map;
+  }, [lotesActivos]);
+
+  const irAImprimirEtiquetasLotes = (
+    items: {
+      loteId: string;
+      codigoLote: string;
+      colegioNombre: string;
+      productoNombre: string;
+      talla: string;
+      cantidad: number;
+    }[]
+  ) => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.setItem(
+          'creacionespipe_qr_prefill_lotes',
+          JSON.stringify(items)
+        );
+      }
+    } catch {
+      // Ignorar
+    }
+    setLotesCreadosModal([]);
+    router.push('/qr');
+  };
+
   useEffect(() => {
     loadAll();
     if (isAdmin) {
@@ -292,7 +357,7 @@ export const InventarioModule: React.FC = () => {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [colRes, catRes, prodRes] = await Promise.all([
+      const [colRes, catRes, prodRes, lotesRes] = await Promise.all([
         supabase.from('colegios').select('*').order('nombre'),
         supabase.from('categorias').select('*').order('nombre'),
         supabase
@@ -304,6 +369,11 @@ export const InventarioModule: React.FC = () => {
             variantes (*)
           `)
           .order('nombre'),
+        supabase
+          .from('lotes_inventario')
+          .select('*')
+          .gt('cantidad_disponible', 0)
+          .order('created_at', { ascending: true }),
       ]);
 
       if (colRes.data) setColegios(colRes.data);
@@ -322,10 +392,20 @@ export const InventarioModule: React.FC = () => {
         }
       }
 
+      if (lotesRes.error && isMissingTableError(lotesRes.error)) {
+        setLotesTablaFaltante(true);
+        setLotesActivos([]);
+      } else {
+        setLotesTablaFaltante(false);
+        setLotesActivos((lotesRes.data as LoteInventario[]) || []);
+      }
+
       if (isAdmin) {
         const ficRes = await supabase
           .from('fichas_tecnicas')
-          .select('id, variante_id, producto_id, subtotal_materiales_directos, costo_insumos_menores, costo_mano_obra, costo_variable_total, updated_at');
+          .select(
+            'id, variante_id, producto_id, mano_obra_modo, mano_obra_valor, minutos_confeccion, tarifa_hora_mod, insumos_menores_modo, insumos_menores_valor, merma_pct, costo_merma, subtotal_materiales_directos, costo_insumos_menores, costo_mano_obra, costo_variable_total, updated_at, ficha_tecnica_items(nombre_insumo, unidad_consumo, cantidad, costo_unitario_consumo, subtotal)'
+          );
         if (!ficRes.error && ficRes.data) {
           const map = new Map<string, FichaTecnica>();
           for (const f of ficRes.data as FichaTecnica[]) {
@@ -391,56 +471,18 @@ export const InventarioModule: React.FC = () => {
     if (!isAdmin) return;
     setResolvingRevisionId(rev.id);
     try {
-      let stockAnterior = 0;
-      let stockNuevo = rev.cantidad;
-      let productoId = rev.producto_id || '';
-
-      if (rev.variante_id) {
-        const { data: varRow, error: varErr } = await supabase
-          .from('variantes')
-          .select('stock, producto_id')
-          .eq('id', rev.variante_id)
-          .single();
-
-        if (varErr || !varRow) {
-          throw new Error('No se encontró la talla en el inventario para reingresar.');
-        }
-        stockAnterior = varRow.stock || 0;
-        stockNuevo = stockAnterior + rev.cantidad;
-        productoId = varRow.producto_id || productoId;
-
-        const { error: updVarErr } = await supabase
-          .from('variantes')
-          .update({ stock: stockNuevo })
-          .eq('id', rev.variante_id);
-
-        if (updVarErr) throw updVarErr;
-
-        await registrarMovimientoInventario({
-          varianteId: rev.variante_id,
-          productoId,
-          productoNombre: rev.producto_nombre,
-          talla: rev.talla,
-          tipo: 'reingreso_arreglo',
-          cantidad: rev.cantidad,
-          stockAnterior,
-          stockNuevo,
-          motivo: `Reingreso tras arreglo (${rev.numero_venta ? formatNumeroVenta(rev.numero_venta) : 'Devolución'})`,
-          usuarioId: currentUser?.id,
-          usuarioNombre: currentUser?.nombre || 'Administrador',
-        });
+      const res = await fetch('/api/inventario/lotes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'reingresar_arreglo',
+          revision_id: rev.id,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || 'No se pudo reingresar la prenda arreglada.');
       }
-
-      const { error: revErr } = await supabase
-        .from('prendas_revision')
-        .update({
-          estado: 'reingresada',
-          resuelto_por: currentUser?.nombre || 'Administrador',
-          resuelto_at: new Date().toISOString(),
-        })
-        .eq('id', rev.id);
-
-      if (revErr) throw revErr;
 
       await Promise.all([loadRevision(), loadAll()]);
     } catch (err: any) {
@@ -524,7 +566,7 @@ export const InventarioModule: React.FC = () => {
     }
   };
 
-  // Ajustar stock rápido (+1 o -1) - Solo Administrador (con registro en Kardex y orden estable)
+  // Ajustar stock rápido (+1 o -1) - Solo Administrador (reconcilia lotes FIFO y Kardex valorizado)
   const handleAjustarStock = async (prod: Producto, variante: Variante, nuevoStock: number) => {
     if (!isAdmin) {
       alert('Acción restringida: Solo el Administrador puede modificar manualmente las cantidades de inventario.');
@@ -533,46 +575,28 @@ export const InventarioModule: React.FC = () => {
     if (nuevoStock < 0 || nuevoStock === variante.stock) return;
 
     try {
-      const { error } = await supabase
-        .from('variantes')
-        .update({ stock: nuevoStock })
-        .eq('id', variante.id);
-
-      if (error) throw error;
-
       const delta = nuevoStock - variante.stock;
-      await registrarMovimientoInventario({
-        varianteId: variante.id,
-        productoId: prod.id,
-        productoNombre: `${prod.nombre} (${prod.colegios?.nombre || 'General'})`,
-        talla: variante.talla,
-        tipo: 'ajuste_manual',
-        cantidad: delta,
-        stockAnterior: variante.stock,
-        stockNuevo: nuevoStock,
-        motivo: delta > 0 ? 'Ajuste rápido (+1)' : 'Ajuste rápido (-1)',
-        usuarioId: currentUser?.id,
-        usuarioNombre: currentUser?.nombre || 'Administrador',
+      const res = await fetch('/api/inventario/lotes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'ajustar',
+          variante_id: variante.id,
+          stock_nuevo: nuevoStock,
+          tipo_kardex: 'ajuste_manual',
+          motivo: delta > 0 ? 'Ajuste rápido (+1)' : 'Ajuste rápido (-1)',
+        }),
       });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'No se pudo ajustar el stock.');
 
-      setProductos((prev) =>
-        prev.map((p) =>
-          p.id === prod.id
-            ? {
-                ...p,
-                variantes: sortVariantes(
-                  p.variantes?.map((v) => (v.id === variante.id ? { ...v, stock: nuevoStock } : v))
-                ),
-              }
-            : p
-        )
-      );
+      await loadAll();
     } catch (err: any) {
       alert('Error ajustando stock: ' + err.message);
     }
   };
 
-  // Ajuste masivo / exacto de stock desde Modal (Sumar lote o Fijar conteo)
+  // Ajuste masivo / exacto de stock desde Modal (Sumar lote crea lote nuevo AA-NNNN o Fijar conteo reconcilia FIFO)
   const handleGuardarStockAvanzado = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin || !stockModalTarget) return;
@@ -590,51 +614,80 @@ export const InventarioModule: React.FC = () => {
       return;
     }
 
-    const stockAnterior = variante.stock;
-    const stockNuevo = stockModo === 'sumar' ? stockAnterior + cantidadNum : cantidadNum;
-    const delta = stockNuevo - stockAnterior;
-
     setSavingStock(true);
     try {
-      const { error } = await supabase
-        .from('variantes')
-        .update({ stock: stockNuevo })
-        .eq('id', variante.id);
+      if (stockModo === 'sumar') {
+        const fichaBom =
+          producto.tipo_origen !== 'reventa' ? fichasByVariante.get(variante.id) : undefined;
+        const costoParsed =
+          stockCostoLote.trim() !== ''
+            ? Math.max(0, parseFloat(stockCostoLote) || 0)
+            : Number(fichaBom?.costo_variable_total ?? variante.costo_unitario ?? 0);
 
-      if (error) throw error;
+        const res = await fetch('/api/inventario/lotes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'crear',
+            items: [
+              {
+                variante_id: variante.id,
+                producto_id: producto.id,
+                producto_nombre: `${producto.nombre} (${producto.colegios?.nombre || 'General'})`,
+                talla: variante.talla,
+                cantidad: cantidadNum,
+                costo_unitario: costoParsed,
+                anio_lote: stockAnioLote,
+                origen: producto.tipo_origen === 'reventa' ? 'compra' : 'produccion',
+                referencia: stockMotivo.trim() || 'Ingreso de lote',
+                ficha_snapshot: fichaBom || null,
+                tipo_kardex: 'entrada_lote',
+                motivo: stockMotivo.trim() || 'Ingreso de lote a inventario',
+              },
+            ],
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || 'No se pudo crear el lote.');
 
-      await registrarMovimientoInventario({
-        varianteId: variante.id,
-        productoId: producto.id,
-        productoNombre: `${producto.nombre} (${producto.colegios?.nombre || 'General'})`,
-        talla: variante.talla,
-        tipo: stockModo === 'sumar' ? 'entrada_lote' : 'ajuste_conteo',
-        cantidad: delta,
-        stockAnterior,
-        stockNuevo,
-        motivo:
-          stockMotivo.trim() ||
-          (stockModo === 'sumar' ? 'Ingreso de lote a inventario' : 'Ajuste por conteo físico'),
-        usuarioId: currentUser?.id,
-        usuarioNombre: currentUser?.nombre || 'Administrador',
-      });
+        const creados = (json.lotes || []).map((l: LoteInventario) => ({
+          loteId: l.id,
+          codigoLote: l.codigo_lote,
+          colegioNombre: producto.colegios?.nombre || 'General',
+          productoNombre: producto.nombre,
+          talla: variante.talla,
+          cantidad: l.cantidad_inicial,
+        }));
 
-      setProductos((prev) =>
-        prev.map((p) =>
-          p.id === producto.id
-            ? {
-                ...p,
-                variantes: sortVariantes(
-                  p.variantes?.map((v) => (v.id === variante.id ? { ...v, stock: stockNuevo } : v))
-                ),
-              }
-            : p
-        )
-      );
+        setStockModalTarget(null);
+        setStockCantidadInput('');
+        setStockCostoLote('');
+        setStockMotivo('');
+        await loadAll();
+        if (creados.length > 0) {
+          setLotesCreadosModal(creados);
+        }
+      } else {
+        const res = await fetch('/api/inventario/lotes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'ajustar',
+            variante_id: variante.id,
+            stock_nuevo: cantidadNum,
+            tipo_kardex: 'ajuste_conteo',
+            motivo: stockMotivo.trim() || 'Ajuste por conteo físico',
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok) throw new Error(json.error || 'No se pudo fijar el conteo físico.');
 
-      setStockModalTarget(null);
-      setStockCantidadInput('');
-      setStockMotivo('');
+        setStockModalTarget(null);
+        setStockCantidadInput('');
+        setStockCostoLote('');
+        setStockMotivo('');
+        await loadAll();
+      }
     } catch (err: any) {
       alert('Error actualizando stock: ' + err.message);
     } finally {
@@ -727,13 +780,8 @@ export const InventarioModule: React.FC = () => {
 
     const nombreTalla = editTallaNombre.trim();
     const numPrecio = parseFloat(editTallaPrecio);
-    const fichaAsociada =
-      editingTallaTarget.producto.tipo_origen !== 'reventa'
-        ? fichasByVariante.get(editingTallaTarget.variante.id)
-        : undefined;
-    const numCosto = fichaAsociada
-      ? Number(fichaAsociada.costo_variable_total) || 0
-      : parseFloat(editTallaCosto) || 0;
+    const tieneLotesActivos = (lotesByVariante.get(editingTallaTarget.variante.id)?.length || 0) > 0;
+    const numCosto = parseFloat(editTallaCosto) || 0;
     const numMin = parseInt(editTallaStockMinimo, 10);
 
     if (!nombreTalla || isNaN(numPrecio) || numPrecio < 0) {
@@ -746,9 +794,12 @@ export const InventarioModule: React.FC = () => {
       const updatePayload: any = {
         talla: nombreTalla,
         precio: numPrecio,
-        costo_unitario: Math.max(0, numCosto),
         stock_minimo: isNaN(numMin) ? 2 : Math.max(0, numMin),
       };
+      // Si la talla tiene lotes activos, el costo de bodega lo gobiernan exclusivamente los lotes históricos
+      if (!tieneLotesActivos) {
+        updatePayload.costo_unitario = Math.max(0, numCosto);
+      }
 
       let { error } = await supabase
         .from('variantes')
@@ -778,7 +829,9 @@ export const InventarioModule: React.FC = () => {
                           ...v,
                           talla: nombreTalla,
                           precio: numPrecio,
-                          costo_unitario: Math.max(0, numCosto),
+                          costo_unitario: tieneLotesActivos
+                            ? v.costo_unitario
+                            : Math.max(0, numCosto),
                           stock_minimo: isNaN(numMin) ? 2 : Math.max(0, numMin),
                         }
                       : v
@@ -796,11 +849,68 @@ export const InventarioModule: React.FC = () => {
     }
   };
 
+  const abrirDetalleLote = (lote: LoteInventario, producto: Producto, variante: Variante) => {
+    const fichaVar = producto.tipo_origen !== 'reventa' ? fichasByVariante.get(variante.id) : undefined;
+    const precarga =
+      Number(lote.costo_unitario) > 0
+        ? String(Math.round(Number(lote.costo_unitario)))
+        : fichaVar && Number(fichaVar.costo_variable_total) > 0
+          ? String(Math.round(Number(fichaVar.costo_variable_total)))
+          : '';
+    setLoteDetalleCostoInput(precarga);
+    setSelectedLoteDetalle({ lote, producto, variante });
+  };
+
+  const handleAsignarCostoCeroLotes = async (params: {
+    varianteId: string;
+    costoUnitario: number;
+    loteId?: string;
+    fichaSnapshot?: Record<string, any> | null;
+    confirmMsg: string;
+  }) => {
+    if (!isAdmin || params.costoUnitario <= 0) return;
+    if (!confirm(params.confirmMsg)) return;
+
+    setSavingLoteCostoCero(true);
+    try {
+      const res = await fetch('/api/inventario/lotes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'asignar_costo_cero',
+          variante_id: params.varianteId,
+          lote_id: params.loteId || null,
+          costo_unitario: params.costoUnitario,
+          ficha_snapshot: params.fichaSnapshot || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'No se pudo asignar el costo al lote.');
+
+      setSelectedLoteDetalle(null);
+      setEditingTallaTarget(null);
+      await loadAll();
+      alert(
+        `Costo histórico (${formatCurrency(params.costoUnitario)}) asignado correctamente a ${json.updatedCount || 1} lote(s) que estaban en $0.`
+      );
+    } catch (err: any) {
+      alert('Error asignando costo: ' + err.message);
+    } finally {
+      setSavingLoteCostoCero(false);
+    }
+  };
+
   // Añadir fila de talla en el formulario de nueva prenda
   const addTallaRow = () => {
     setVariantesForm((prev) => [
       ...prev,
-      { talla: '', precio: '35000', costo: '', stock: '4', stockMinimo: '2' },
+      {
+        talla: '',
+        precio: '35000',
+        costo: '',
+        stock: prodTipoOrigen === 'confeccion_propia' ? '0' : '4',
+        stockMinimo: '2',
+      },
     ]);
   };
 
@@ -850,27 +960,45 @@ export const InventarioModule: React.FC = () => {
 
       if (prodError) throw prodError;
 
-      const validVariantes = sortVariantes(
+      const validVariantesInput = sortVariantes(
         variantesForm
           .filter((v) => v.talla.trim() !== '')
           .map((v) => ({
-            producto_id: prodData.id,
             talla: v.talla.trim(),
             precio: parseFloat(v.precio) || 0,
-            costo_unitario: parseFloat(v.costo) || 0,
-            stock: parseInt(v.stock, 10) || 0,
-            stock_minimo: parseInt(v.stockMinimo, 10) || 2,
+            costo: Math.max(0, parseFloat(v.costo) || 0),
+            stockInicial: Math.max(0, parseInt(v.stock, 10) || 0),
+            stockMinimo: Math.max(0, parseInt(v.stockMinimo, 10) || 2),
           }))
       );
 
-      if (validVariantes.length > 0) {
+      // Insertar variantes con stock 0 si van a crear lote inicial AA-NNNN
+      const validVariantesDb = validVariantesInput.map((v) => ({
+        producto_id: prodData.id,
+        talla: v.talla,
+        precio: v.precio,
+        costo_unitario: v.costo,
+        stock: 0,
+        stock_minimo: v.stockMinimo,
+      }));
+
+      let createdLotesForQr: {
+        loteId: string;
+        codigoLote: string;
+        colegioNombre: string;
+        productoNombre: string;
+        talla: string;
+        cantidad: number;
+      }[] = [];
+
+      if (validVariantesDb.length > 0) {
         let { data: insertedVars, error: varError } = await supabase
           .from('variantes')
-          .insert(validVariantes)
+          .insert(validVariantesDb)
           .select();
 
         if (varError && (varError.message?.includes('costo_unitario') || varError.code === 'PGRST204')) {
-          const sinCosto = validVariantes.map(({ costo_unitario: _c, ...rest }) => rest);
+          const sinCosto = validVariantesDb.map(({ costo_unitario: _c, ...rest }) => rest);
           const retryVar = await supabase.from('variantes').insert(sinCosto).select();
           insertedVars = retryVar.data;
           varError = retryVar.error;
@@ -878,27 +1006,52 @@ export const InventarioModule: React.FC = () => {
         if (varError) throw varError;
 
         if (insertedVars) {
-          ensureVariantesQrCodes(insertedVars as Variante[]).catch(() => {});
-          for (const iv of insertedVars as Variante[]) {
-            if (iv.stock > 0) {
-              await registrarMovimientoInventario({
-                varianteId: iv.id,
-                productoId: prodData.id,
-                productoNombre: `${prodData.nombre} (${prodData.colegios?.nombre || 'General'})`,
+          const loteItems = (insertedVars as Variante[])
+            .map((iv) => {
+              const meta = validVariantesInput.find((x) => x.talla === iv.talla);
+              const qty = meta?.stockInicial || 0;
+              if (qty <= 0) return null;
+              return {
+                variante_id: iv.id,
+                producto_id: prodData.id,
+                producto_nombre: `${prodData.nombre} (${prodData.colegios?.nombre || 'General'})`,
                 talla: iv.talla,
-                tipo: 'entrada_inicial',
-                cantidad: iv.stock,
-                stockAnterior: 0,
-                stockNuevo: iv.stock,
+                cantidad: qty,
+                costo_unitario: meta?.costo || 0,
+                anio_lote: prodAnioLote,
+                origen: 'inicial',
+                referencia: authorizedAdminName
+                  ? `Stock inicial (Aut. ${authorizedAdminName})`
+                  : 'Stock inicial al crear prenda',
+                tipo_kardex: 'entrada_inicial',
                 motivo: authorizedAdminName
                   ? `Stock inicial al crear prenda (Aut. ${authorizedAdminName})`
                   : 'Stock inicial al crear prenda',
-                usuarioId: currentUser?.id,
-                usuarioNombre: authorizedAdminName
-                  ? `${currentUser?.nombre || 'Vendedor'} (Aut. ${authorizedAdminName})`
-                  : currentUser?.nombre || 'Administrador',
-              });
+              };
+            })
+            .filter(Boolean);
+
+          if (loteItems.length > 0) {
+            const loteRes = await fetch('/api/inventario/lotes', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'crear', items: loteItems }),
+            });
+            const loteJson = await loteRes.json();
+            if (!loteRes.ok) {
+              throw new Error(loteJson.error || 'No se pudieron crear los lotes iniciales.');
             }
+            createdLotesForQr = (loteJson.lotes || []).map((l: LoteInventario) => {
+              const iv = (insertedVars as Variante[]).find((v) => v.id === l.variante_id);
+              return {
+                loteId: l.id,
+                codigoLote: l.codigo_lote,
+                colegioNombre: prodData.colegios?.nombre || 'General',
+                productoNombre: prodData.nombre,
+                talla: iv?.talla || '',
+                cantidad: l.cantidad_inicial,
+              };
+            });
           }
         }
       }
@@ -907,7 +1060,10 @@ export const InventarioModule: React.FC = () => {
       setAuthorizedAdminName(null);
       setProdNombre('');
       setProdDescripcion('');
-      loadAll();
+      await loadAll();
+      if (createdLotesForQr.length > 0) {
+        setLotesCreadosModal(createdLotesForQr);
+      }
     } catch (err: any) {
       alert('Error guardando producto: ' + err.message);
     }
@@ -923,12 +1079,13 @@ export const InventarioModule: React.FC = () => {
     const costo = parseFloat(nuevaTallaCosto) || 0;
 
     try {
+      const prodRef = selectedProductoForTalla;
       const insertPayload: any = {
-        producto_id: selectedProductoForTalla.id,
+        producto_id: prodRef.id,
         talla: nuevaTallaNombre.trim(),
         precio: parseFloat(nuevaTallaPrecio) || 0,
         costo_unitario: Math.max(0, costo),
-        stock: Math.max(0, stockInicial),
+        stock: 0,
         stock_minimo: Math.max(0, minStock),
       };
 
@@ -947,24 +1104,50 @@ export const InventarioModule: React.FC = () => {
 
       if (error) throw error;
 
-      if (newVar) {
-        ensureVariantesQrCodes([newVar as Variante]).catch(() => {});
-      }
+      let createdForQr: {
+        loteId: string;
+        codigoLote: string;
+        colegioNombre: string;
+        productoNombre: string;
+        talla: string;
+        cantidad: number;
+      }[] = [];
 
       if (newVar && stockInicial > 0) {
-        await registrarMovimientoInventario({
-          varianteId: newVar.id,
-          productoId: selectedProductoForTalla.id,
-          productoNombre: `${selectedProductoForTalla.nombre} (${selectedProductoForTalla.colegios?.nombre || 'General'})`,
-          talla: nuevaTallaNombre.trim(),
-          tipo: 'entrada_inicial',
-          cantidad: stockInicial,
-          stockAnterior: 0,
-          stockNuevo: stockInicial,
-          motivo: 'Stock inicial al agregar talla',
-          usuarioId: currentUser?.id,
-          usuarioNombre: currentUser?.nombre || 'Administrador',
+        const loteRes = await fetch('/api/inventario/lotes', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'crear',
+            items: [
+              {
+                variante_id: newVar.id,
+                producto_id: prodRef.id,
+                producto_nombre: `${prodRef.nombre} (${prodRef.colegios?.nombre || 'General'})`,
+                talla: nuevaTallaNombre.trim(),
+                cantidad: stockInicial,
+                costo_unitario: Math.max(0, costo),
+                anio_lote: nuevaTallaAnioLote,
+                origen: 'inicial',
+                referencia: 'Stock inicial al agregar talla',
+                tipo_kardex: 'entrada_inicial',
+                motivo: 'Stock inicial al agregar talla',
+              },
+            ],
+          }),
         });
+        const loteJson = await loteRes.json();
+        if (!loteRes.ok) {
+          throw new Error(loteJson.error || 'No se pudo crear el lote inicial de la talla.');
+        }
+        createdForQr = (loteJson.lotes || []).map((l: LoteInventario) => ({
+          loteId: l.id,
+          codigoLote: l.codigo_lote,
+          colegioNombre: prodRef.colegios?.nombre || 'General',
+          productoNombre: prodRef.nombre,
+          talla: nuevaTallaNombre.trim(),
+          cantidad: l.cantidad_inicial,
+        }));
       }
 
       setSelectedProductoForTalla(null);
@@ -973,7 +1156,10 @@ export const InventarioModule: React.FC = () => {
       setNuevaTallaCosto('');
       setNuevaTallaStock('5');
       setNuevaTallaMinimo('2');
-      loadAll();
+      await loadAll();
+      if (createdForQr.length > 0) {
+        setLotesCreadosModal(createdForQr);
+      }
     } catch (err: any) {
       alert('Error agregando talla: ' + err.message);
     }
@@ -1006,11 +1192,15 @@ export const InventarioModule: React.FC = () => {
     const initialCostos: Record<string, string> = {};
     (prod.variantes || []).forEach((v) => {
       initialCantidades[v.id] = '';
-      initialCostos[v.id] =
-        v.costo_unitario && Number(v.costo_unitario) > 0 ? String(v.costo_unitario) : '';
+      const fichaBom = prod.tipo_origen !== 'reventa' ? fichasByVariante.get(v.id) : undefined;
+      const costoPrecargado = fichaBom
+        ? Number(fichaBom.costo_variable_total) || 0
+        : Number(v.costo_unitario) || 0;
+      initialCostos[v.id] = costoPrecargado > 0 ? String(Math.round(costoPrecargado)) : '';
     });
     setLoteCantidades(initialCantidades);
     setLoteCostos(initialCostos);
+    setLoteAnio(currentYear);
     setLoteMotivo('');
     setLoteProducto(prod);
   };
@@ -1034,53 +1224,57 @@ export const InventarioModule: React.FC = () => {
 
     setSavingLote(true);
     try {
-      for (const item of entries) {
-        const { data: freshVar, error: freshErr } = await supabase
-          .from('variantes')
-          .select('stock, costo_unitario')
-          .eq('id', item.variante.id)
-          .single();
+      const items = entries.map((item) => {
+        const fichaBom =
+          loteProducto.tipo_origen !== 'reventa'
+            ? fichasByVariante.get(item.variante.id)
+            : undefined;
+        const costoNum =
+          item.costoStr.trim() !== ''
+            ? Math.max(0, parseFloat(item.costoStr) || 0)
+            : Number(fichaBom?.costo_variable_total ?? item.variante.costo_unitario ?? 0);
 
-        if (freshErr || !freshVar) throw freshErr || new Error('No se encontró la talla');
-
-        const stockAnterior = freshVar.stock || 0;
-        const stockNuevo = stockAnterior + item.qty;
-        const updateData: Record<string, any> = { stock: stockNuevo };
-        const tieneBom =
-          loteProducto.tipo_origen !== 'reventa' && fichasByVariante.has(item.variante.id);
-        // Si la talla tiene Ficha Técnica (BOM), no se sobrescribe costo_unitario desde el ingreso de lote
-        if (isAdmin && !tieneBom && item.costoStr.trim() !== '') {
-          const parsedCost = parseFloat(item.costoStr);
-          if (!isNaN(parsedCost) && parsedCost >= 0) {
-            updateData.costo_unitario = parsedCost;
-          }
-        }
-
-        const { error: updErr } = await supabase
-          .from('variantes')
-          .update(updateData)
-          .eq('id', item.variante.id);
-
-        if (updErr) throw updErr;
-
-        await registrarMovimientoInventario({
-          varianteId: item.variante.id,
-          productoId: loteProducto.id,
-          productoNombre: `${loteProducto.nombre} (${loteProducto.colegios?.nombre || 'General'})`,
+        return {
+          variante_id: item.variante.id,
+          producto_id: loteProducto.id,
+          producto_nombre: `${loteProducto.nombre} (${loteProducto.colegios?.nombre || 'General'})`,
           talla: item.variante.talla,
-          tipo: 'entrada_lote',
           cantidad: item.qty,
-          stockAnterior,
-          stockNuevo,
+          costo_unitario: costoNum,
+          anio_lote: loteAnio,
+          origen: loteProducto.tipo_origen === 'reventa' ? 'compra' : 'produccion',
+          referencia: loteMotivo.trim() || `Lote ${loteAnio}`,
+          ficha_snapshot: fichaBom || null,
+          tipo_kardex: 'entrada_lote',
           motivo: loteMotivo.trim() || 'Ingreso masivo de lote por tallas',
-          usuarioId: currentUser?.id,
-          usuarioNombre: currentUser?.nombre || 'Administrador',
-        });
-      }
+        };
+      });
+
+      const res = await fetch('/api/inventario/lotes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'crear', items }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Error creando lotes.');
+
+      const creados = (json.lotes || []).map((l: LoteInventario) => {
+        const vMatch = variantes.find((v) => v.id === l.variante_id);
+        return {
+          loteId: l.id,
+          codigoLote: l.codigo_lote,
+          colegioNombre: loteProducto.colegios?.nombre || 'General',
+          productoNombre: loteProducto.nombre,
+          talla: vMatch?.talla || '',
+          cantidad: l.cantidad_inicial,
+        };
+      });
 
       setLoteProducto(null);
       await loadAll();
-      alert(`Lote ingresado con éxito en ${entries.length} talla(s).`);
+      if (creados.length > 0) {
+        setLotesCreadosModal(creados);
+      }
     } catch (err: any) {
       alert('Error registrando lote: ' + err.message);
     } finally {
@@ -1149,11 +1343,24 @@ export const InventarioModule: React.FC = () => {
 
     let foundProd: Producto | undefined;
     let foundVar: Variante | undefined;
+    let foundCodigoLote: string | undefined;
 
     for (const p of productos) {
-      const m = (p.variantes || []).find(
-        (v) => (v.codigo_qr && v.codigo_qr.toUpperCase() === normalized.toUpperCase()) || v.id === normalized
-      );
+      const m = (p.variantes || []).find((v) => {
+        const matchVar =
+          (v.codigo_qr && v.codigo_qr.toUpperCase() === normalized.toUpperCase()) ||
+          v.id === normalized;
+        if (matchVar) return true;
+        const lotesVar = lotesByVariante.get(v.id) || [];
+        const matchLote = lotesVar.find(
+          (l) => l.codigo_lote.toUpperCase() === normalized.toUpperCase()
+        );
+        if (matchLote) {
+          foundCodigoLote = matchLote.codigo_lote;
+          return true;
+        }
+        return false;
+      });
       if (m) {
         foundProd = p;
         foundVar = m;
@@ -1166,11 +1373,12 @@ export const InventarioModule: React.FC = () => {
       if (res) {
         foundProd = res.producto;
         foundVar = res.variante;
+        foundCodigoLote = res.lote?.codigo_lote;
       }
     }
 
     if (!foundProd || !foundVar) {
-      alert(`No se encontró ninguna prenda con el código "${normalized}".`);
+      alert(`No se encontró ninguna prenda o lote con el código "${normalized}".`);
       return;
     }
 
@@ -1178,7 +1386,7 @@ export const InventarioModule: React.FC = () => {
       setShowArchived(true);
     }
     setSelectedColegio('todos');
-    setSearchQuery(foundVar.codigo_qr || foundProd.nombre);
+    setSearchQuery(foundCodigoLote || foundVar.codigo_qr || foundProd.nombre);
     setHighlightedVarianteId(foundVar.id);
   };
 
@@ -1192,7 +1400,10 @@ export const InventarioModule: React.FC = () => {
       p.variantes?.some(
         (v) =>
           v.talla.toLowerCase().includes(q) ||
-          (v.codigo_qr || '').toLowerCase().includes(q)
+          (v.codigo_qr || '').toLowerCase().includes(q) ||
+          (lotesByVariante.get(v.id) || []).some((l) =>
+            l.codigo_lote.toLowerCase().includes(q)
+          )
       );
     return matchesActive && matchesColegio && matchesSearch;
   });
@@ -1203,6 +1414,7 @@ export const InventarioModule: React.FC = () => {
       !q ||
       m.producto_nombre.toLowerCase().includes(q) ||
       m.talla.toLowerCase().includes(q) ||
+      (m.codigo_lote && m.codigo_lote.toLowerCase().includes(q)) ||
       (m.motivo && m.motivo.toLowerCase().includes(q)) ||
       (m.usuario_nombre && m.usuario_nombre.toLowerCase().includes(q));
 
@@ -1306,6 +1518,20 @@ export const InventarioModule: React.FC = () => {
         </div>
       </div>
 
+      {/* Aviso si aún falta ejecutar Sección 25 de supabase_schema.sql */}
+      {lotesTablaFaltante && isAdmin && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 text-xs text-amber-950 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div>
+            <strong>Falta ejecutar la migración de Lotes (Sección 25):</strong> Las tablas{' '}
+            <code className="bg-amber-100 px-1 py-0.5 rounded font-bold">lotes_inventario</code>,{' '}
+            <code className="bg-amber-100 px-1 py-0.5 rounded font-bold">detalle_venta_lotes</code> y{' '}
+            <code className="bg-amber-100 px-1 py-0.5 rounded font-bold">insumos_historial_precios</code> aún no existen en Supabase. Ejecuta la{' '}
+            <strong>Sección 25</strong> de <code className="bg-amber-100 px-1 py-0.5 rounded font-bold">supabase_schema.sql</code> para activar los códigos cortos por lote (ej. 26-0001).
+          </div>
+        </div>
+      )}
+
       {/* Barra de Filtros */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
         <div className="relative sm:col-span-1">
@@ -1329,7 +1555,7 @@ export const InventarioModule: React.FC = () => {
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
-              placeholder="Buscar por prenda, colegio, talla o código CP-..."
+              placeholder="Buscar por prenda, colegio, talla o lote (26-0001)..."
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value);
@@ -1496,6 +1722,9 @@ export const InventarioModule: React.FC = () => {
                         const costoNum = Number(v.costo_unitario) || 0;
                         const margenPesos = v.precio - costoNum;
                         const margenPct = v.precio > 0 ? Math.round((margenPesos / v.precio) * 100) : 0;
+                        const lotesVar = lotesByVariante.get(v.id) || [];
+                        const fichaVar = prod.tipo_origen !== 'reventa' ? fichasByVariante.get(v.id) : undefined;
+                        const costoFicha = Number(fichaVar?.costo_variable_total) || 0;
 
                         return (
                           <tr
@@ -1506,32 +1735,85 @@ export const InventarioModule: React.FC = () => {
                                 : 'hover:bg-white'
                             }`}
                           >
-                            <td className="py-2 px-3 font-bold text-slate-800 whitespace-nowrap">
-                              <div>{v.talla}</div>
-                              {v.codigo_qr && (
-                                <span className="inline-block text-[10px] font-mono font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.2 rounded mt-0.5">
+                            <td className="py-2 px-3 font-bold text-slate-800">
+                              <div className="whitespace-nowrap">{v.talla}</div>
+                              {lotesVar.length > 0 ? (
+                                <div className="flex flex-wrap gap-1 mt-1">
+                                  {lotesVar.map((lt) => {
+                                    const costoLt = Number(lt.costo_unitario) || 0;
+                                    const sinCostoLt = isAdmin && costoLt <= 0;
+                                    const label = isAdmin
+                                      ? `${lt.codigo_lote} (${lt.cantidad_disponible} · ${
+                                          costoLt > 0 ? formatCurrency(costoLt) : '$0'
+                                        })`
+                                      : `${lt.codigo_lote} (${lt.cantidad_disponible})`;
+
+                                    if (isAdmin) {
+                                      return (
+                                        <button
+                                          key={lt.id}
+                                          type="button"
+                                          onClick={() => abrirDetalleLote(lt, prod, v)}
+                                          title={`Ver detalle histórico de lote ${lt.codigo_lote} (${formatDate(lt.created_at)})`}
+                                          className={`inline-block text-[9px] font-mono font-bold px-1.5 py-0.5 rounded whitespace-nowrap border transition-colors ${
+                                            sinCostoLt
+                                              ? 'text-amber-800 bg-amber-50 border-amber-300 hover:bg-amber-100'
+                                              : 'text-indigo-700 bg-indigo-50 border-indigo-200 hover:bg-indigo-100'
+                                          }`}
+                                        >
+                                          {label}
+                                        </button>
+                                      );
+                                    }
+
+                                    return (
+                                      <span
+                                        key={lt.id}
+                                        title={`Lote ${lt.codigo_lote} · ${formatDate(lt.created_at)}`}
+                                        className="inline-block text-[9px] font-mono font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded whitespace-nowrap"
+                                      >
+                                        {label}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              ) : v.codigo_qr ? (
+                                <span className="inline-block text-[10px] font-mono font-bold text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.2 rounded mt-0.5">
                                   {v.codigo_qr}
                                 </span>
-                              )}
+                              ) : null}
                             </td>
                             <td className="py-2 px-3">
                               <span className="font-semibold text-slate-900 block">
                                 {formatCurrency(v.precio)}
                               </span>
-                              {isAdmin && costoNum > 0 && (
-                                <span className="text-[10px] text-slate-500 flex items-center gap-1 flex-wrap">
-                                  <span>
-                                    Costo: {formatCurrency(costoNum)} •{' '}
-                                    <strong className={margenPesos >= 0 ? 'text-emerald-700' : 'text-rose-600'}>
-                                      {margenPct}%
-                                    </strong>
-                                  </span>
-                                  {prod.tipo_origen !== 'reventa' && fichasByVariante.has(v.id) && (
-                                    <span className="px-1 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[9px]">
-                                      BOM
+                              {isAdmin && (v.stock > 0 || costoNum > 0 || costoFicha > 0) && (
+                                <div className="text-[10px] text-slate-500 flex flex-col gap-0.5">
+                                  {costoNum > 0 ? (
+                                    <span>
+                                      Bodega: {formatCurrency(costoNum)} •{' '}
+                                      <strong className={margenPesos >= 0 ? 'text-emerald-700' : 'text-rose-600'}>
+                                        {margenPct}%
+                                      </strong>
+                                    </span>
+                                  ) : v.stock > 0 ? (
+                                    <span className="font-bold text-amber-700">
+                                      Bodega: Sin costo ($0)
+                                    </span>
+                                  ) : null}
+                                  {fichaVar && costoFicha > 0 && (
+                                    <span
+                                      className={`inline-flex items-center gap-1 w-fit px-1 py-0.2 rounded font-bold text-[9px] border ${
+                                        costoNum > 0 && Math.abs(costoFicha - costoNum) > 1
+                                          ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                          : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      }`}
+                                      title="Costo de reposición según la Ficha Técnica vigente (aplica al próximo lote)"
+                                    >
+                                      Ficha hoy: {formatCurrency(costoFicha)}
                                     </span>
                                   )}
-                                </span>
+                                </div>
                               )}
                             </td>
                             <td className="py-2 px-3 text-center whitespace-nowrap">
@@ -1570,6 +1852,15 @@ export const InventarioModule: React.FC = () => {
                                       setStockModalTarget({ producto: prod, variante: v });
                                       setStockModo('sumar');
                                       setStockCantidadInput('');
+                                      const fBom =
+                                        prod.tipo_origen !== 'reventa'
+                                          ? fichasByVariante.get(v.id)
+                                          : undefined;
+                                      const prec = fBom
+                                        ? Number(fBom.costo_variable_total) || 0
+                                        : Number(v.costo_unitario) || 0;
+                                      setStockCostoLote(prec > 0 ? String(Math.round(prec)) : '');
+                                      setStockAnioLote(currentYear);
                                       setStockMotivo('');
                                     }}
                                     className="px-2 h-6 rounded-md bg-blue-50 border border-blue-200 text-blue-700 font-bold text-[10px] hover:bg-blue-100 flex items-center gap-1"
@@ -1685,7 +1976,7 @@ export const InventarioModule: React.FC = () => {
                     {stockModo === 'sumar'
                       ? `Resultado: ${stockModalTarget.variante.stock} + ${parseInt(stockCantidadInput, 10)} = ${
                           stockModalTarget.variante.stock + parseInt(stockCantidadInput, 10)
-                        } disponibles`
+                        } disponibles (nuevo lote ${String(stockAnioLote).slice(-2)}-XXXX)`
                       : `Resultado: ${stockModalTarget.variante.stock} → ${parseInt(
                           stockCantidadInput,
                           10
@@ -1693,6 +1984,37 @@ export const InventarioModule: React.FC = () => {
                   </p>
                 )}
               </div>
+
+              {stockModo === 'sumar' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                      Año del Lote:
+                    </label>
+                    <select
+                      value={stockAnioLote}
+                      onChange={(e) => setStockAnioLote(Number(e.target.value))}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                    >
+                      <option value={currentYear}>{currentYear} ({String(currentYear).slice(-2)}-XXXX)</option>
+                      <option value={currentYear - 1}>{currentYear - 1} ({String(currentYear - 1).slice(-2)}-XXXX)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
+                      Costo Unit. del Lote ($):
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Ej: 25000"
+                      value={stockCostoLote}
+                      onChange={(e) => setStockCostoLote(e.target.value)}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                    />
+                  </div>
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
@@ -1963,6 +2285,8 @@ export const InventarioModule: React.FC = () => {
                 const fichaTalla = esConfeccion
                   ? fichasByVariante.get(editingTallaTarget.variante.id)
                   : undefined;
+                const lotesTalla = lotesByVariante.get(editingTallaTarget.variante.id) || [];
+                const tieneLotesActivos = lotesTalla.length > 0;
 
                 return (
                   <>
@@ -1982,24 +2306,24 @@ export const InventarioModule: React.FC = () => {
                       </div>
                       <div>
                         <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                          {fichaTalla ? 'Costo Ficha Técnica:' : 'Costo Unitario (Opc.):'}
+                          {tieneLotesActivos ? 'Costo Bodega (Lotes):' : 'Costo Unitario (Opc.):'}
                         </label>
                         <input
                           type="number"
                           min="0"
                           placeholder="Ej: 20000"
-                          readOnly={Boolean(fichaTalla)}
+                          readOnly={tieneLotesActivos}
                           value={
-                            fichaTalla
-                              ? String(Math.round(Number(fichaTalla.costo_variable_total) || 0))
+                            tieneLotesActivos
+                              ? String(Math.round(Number(editingTallaTarget.variante.costo_unitario) || 0))
                               : editTallaCosto
                           }
                           onChange={(e) => {
-                            if (!fichaTalla) setEditTallaCosto(e.target.value);
+                            if (!tieneLotesActivos) setEditTallaCosto(e.target.value);
                           }}
                           className={`w-full px-3 py-2 border rounded-xl text-xs font-bold ${
-                            fichaTalla
-                              ? 'bg-emerald-50 border-emerald-200 text-emerald-900 cursor-not-allowed'
+                            tieneLotesActivos
+                              ? 'bg-slate-100 border-slate-200 text-slate-700 cursor-not-allowed'
                               : 'bg-slate-50 border-slate-200 text-slate-900'
                           }`}
                         />
@@ -2008,14 +2332,16 @@ export const InventarioModule: React.FC = () => {
 
                     {/* Resumen de margen */}
                     {(() => {
-                      const costoEfectivo = fichaTalla
-                        ? Number(fichaTalla.costo_variable_total) || 0
+                      const costoEfectivo = tieneLotesActivos
+                        ? Number(editingTallaTarget.variante.costo_unitario) || 0
                         : parseFloat(editTallaCosto) || 0;
                       const precioEfectivo = parseFloat(editTallaPrecio) || 0;
                       if (costoEfectivo <= 0 || precioEfectivo <= 0) return null;
                       return (
                         <div className="p-2.5 bg-emerald-50 border border-emerald-200 rounded-xl flex justify-between text-xs">
-                          <span className="font-semibold text-emerald-800">Ganancia estimada por unidad:</span>
+                          <span className="font-semibold text-emerald-800">
+                            Margen sobre stock actual:
+                          </span>
                           <span className="font-black text-emerald-900">
                             {formatCurrency(precioEfectivo - costoEfectivo)} (
                             {Math.round(((precioEfectivo - costoEfectivo) / precioEfectivo) * 100)}
@@ -2025,13 +2351,113 @@ export const InventarioModule: React.FC = () => {
                       );
                     })()}
 
-                    {/* Desglose BOM oficial o AsistenteCosto rápido */}
+                    {/* Lotes históricos activos en bodega */}
+                    {tieneLotesActivos && (
+                      <div className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="font-black text-indigo-900 text-[11px] uppercase">
+                            Lotes Activos en Bodega (FIFO)
+                          </span>
+                          <span className="text-[10px] font-bold text-indigo-700">
+                            {lotesTalla.reduce((s, l) => s + l.cantidad_disponible, 0)} und.
+                          </span>
+                        </div>
+                        <div className="space-y-1 max-h-32 overflow-y-auto">
+                          {lotesTalla.map((lt) => {
+                            const sinCostoLt = (Number(lt.costo_unitario) || 0) <= 0;
+                            return (
+                              <button
+                                key={lt.id}
+                                type="button"
+                                onClick={() =>
+                                  abrirDetalleLote(
+                                    lt,
+                                    editingTallaTarget.producto,
+                                    editingTallaTarget.variante
+                                  )
+                                }
+                                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-[11px] transition-colors ${
+                                  sinCostoLt
+                                    ? 'bg-amber-50 border-amber-300 hover:bg-amber-100'
+                                    : 'bg-white border-indigo-100 hover:bg-indigo-50'
+                                }`}
+                              >
+                                <div className="text-left">
+                                  <span
+                                    className={`font-mono font-black ${
+                                      sinCostoLt ? 'text-amber-800' : 'text-indigo-700'
+                                    }`}
+                                  >
+                                    {lt.codigo_lote}
+                                  </span>
+                                  <span className="text-slate-400 ml-1.5">
+                                    {formatDate(lt.created_at)}
+                                  </span>
+                                </div>
+                                <div className="text-right flex items-center gap-1.5">
+                                  <span>
+                                    <strong className="text-slate-900">
+                                      {lt.cantidad_disponible} und.
+                                    </strong>
+                                    <span
+                                      className={`ml-1.5 font-semibold ${
+                                        sinCostoLt ? 'text-amber-800' : 'text-slate-500'
+                                      }`}
+                                    >
+                                      @ {formatCurrency(Number(lt.costo_unitario) || 0)}
+                                    </span>
+                                  </span>
+                                  <span className="text-[9px] font-bold text-indigo-600 underline">
+                                    Ver
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {(() => {
+                          const lotesCero = lotesTalla.filter(
+                            (l) => (Number(l.costo_unitario) || 0) <= 0
+                          );
+                          const costoFichaNum = Number(fichaTalla?.costo_variable_total) || 0;
+                          if (lotesCero.length === 0 || costoFichaNum <= 0) return null;
+                          return (
+                            <button
+                              type="button"
+                              disabled={savingLoteCostoCero}
+                              onClick={() =>
+                                handleAsignarCostoCeroLotes({
+                                  varianteId: editingTallaTarget.variante.id,
+                                  costoUnitario: costoFichaNum,
+                                  fichaSnapshot: fichaTalla || null,
+                                  confirmMsg: `¿Aplicar el costo de la Ficha Técnica (${formatCurrency(
+                                    costoFichaNum
+                                  )}) únicamente a los ${lotesCero.length} lote(s) en $0 de ${
+                                    editingTallaTarget.producto.nombre
+                                  } (${editingTallaTarget.variante.talla})?\n\nLos lotes que ya tienen costo histórico > $0 no se modificarán.`,
+                                })
+                              }
+                              className="w-full py-1.5 px-2.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-lg text-[11px] font-bold"
+                            >
+                              {savingLoteCostoCero
+                                ? 'Asignando...'
+                                : `Aplicar costo de ficha (${formatCurrency(
+                                    costoFichaNum
+                                  )}) a ${lotesCero.length} lote(s) en $0`}
+                            </button>
+                          );
+                        })()}
+                      </div>
+                    )}
+
+                    {/* Desglose BOM oficial (costo de reposición HOY) o AsistenteCosto rápido */}
                     {fichaTalla ? (
                       <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 space-y-2 text-xs">
                         <div className="flex items-center justify-between">
                           <span className="font-black text-emerald-900 flex items-center gap-1.5">
                             <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                            <span>Costo calculado por Ficha Técnica (BOM)</span>
+                            <span>Costo Ficha Técnica (Próximo lote)</span>
                           </span>
                           <span className="font-black text-emerald-950">
                             {formatCurrency(fichaTalla.costo_variable_total)}
@@ -2052,16 +2478,15 @@ export const InventarioModule: React.FC = () => {
                           </div>
                         </div>
                         <p className="text-[10px] text-emerald-800 leading-snug">
-                          Para modificar este costo sin descuadrar la receta, edítalo en{' '}
-                          <strong>Administración → Fichas & Insumos</strong>.
+                          Actualizar insumos o la ficha en <strong>Administración → Fichas & Insumos</strong> no altera los lotes que ya tienes en bodega.
                         </p>
                       </div>
-                    ) : (
+                    ) : !tieneLotesActivos ? (
                       <AsistenteCosto
                         tipoOrigen={esConfeccion ? 'confeccion_propia' : 'reventa'}
                         onAplicarCosto={(total) => setEditTallaCosto(total.toString())}
                       />
-                    )}
+                    ) : null}
                   </>
                 );
               })()}
@@ -2107,13 +2532,16 @@ export const InventarioModule: React.FC = () => {
                   onClick={() =>
                     exportToCsv(
                       `kardex_${new Date().toISOString().slice(0, 10)}`,
-                      ['Fecha', 'Prenda', 'Talla', 'Tipo', 'Cantidad', 'Stock Anterior', 'Stock Nuevo', 'Responsable', 'Motivo'],
+                      ['Fecha', 'Prenda', 'Talla', 'Lote', 'Tipo', 'Cantidad', 'Costo Unit.', 'Costo Total', 'Stock Anterior', 'Stock Nuevo', 'Responsable', 'Motivo'],
                       filteredMovimientos.map((m) => [
                         formatDateTime(m.created_at),
                         m.producto_nombre,
                         m.talla,
+                        m.codigo_lote || '',
                         m.tipo,
                         m.cantidad,
+                        Number(m.costo_unitario) || 0,
+                        Number(m.costo_total) || 0,
                         m.stock_anterior,
                         m.stock_nuevo,
                         m.usuario_nombre || '',
@@ -2180,8 +2608,11 @@ export const InventarioModule: React.FC = () => {
                     <tr>
                       <th className="py-2.5 px-3">Fecha</th>
                       <th className="py-2.5 px-3">Prenda / Talla</th>
+                      <th className="py-2.5 px-3 text-center">Lote</th>
                       <th className="py-2.5 px-3">Tipo</th>
                       <th className="py-2.5 px-3 text-center">Cant.</th>
+                      <th className="py-2.5 px-3 text-right">Costo Unit.</th>
+                      <th className="py-2.5 px-3 text-right">Costo Total</th>
                       <th className="py-2.5 px-3 text-center">Stock</th>
                       <th className="py-2.5 px-3">Responsable / Motivo</th>
                     </tr>
@@ -2203,6 +2634,8 @@ export const InventarioModule: React.FC = () => {
                         devolucion_merma: 'Pérdida Total',
                         reingreso_arreglo: 'Reingreso Arreglada',
                       };
+                      const cu = Number(m.costo_unitario) || 0;
+                      const ct = Number(m.costo_total) || (cu > 0 ? cu * Math.abs(m.cantidad) : 0);
                       return (
                         <tr key={m.id} className="hover:bg-slate-50">
                           <td className="py-2.5 px-3 whitespace-nowrap text-slate-600">
@@ -2213,6 +2646,15 @@ export const InventarioModule: React.FC = () => {
                             <span className="text-[10px] font-bold text-blue-700 bg-blue-50 px-1.5 py-0.2 rounded">
                               {m.talla}
                             </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                            {m.codigo_lote ? (
+                              <span className="text-[10px] font-mono font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                {m.codigo_lote}
+                              </span>
+                            ) : (
+                              <span className="text-[10px] text-slate-300">—</span>
+                            )}
                           </td>
                           <td className="py-2.5 px-3 whitespace-nowrap">
                             <span
@@ -2236,6 +2678,12 @@ export const InventarioModule: React.FC = () => {
                             }`}
                           >
                             {esPositivo ? `+${m.cantidad}` : m.cantidad}
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap text-slate-700 font-semibold">
+                            {cu > 0 ? formatCurrency(cu) : <span className="text-slate-300">—</span>}
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap font-bold text-slate-900">
+                            {ct > 0 ? formatCurrency(ct) : <span className="text-slate-300">—</span>}
                           </td>
                           <td className="py-2.5 px-3 text-center whitespace-nowrap font-mono text-[11px] text-slate-700">
                             {m.stock_anterior} → <strong>{m.stock_nuevo}</strong>
@@ -2408,22 +2856,45 @@ export const InventarioModule: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
-                  Descripción o Detalles (Opcional):
-                </label>
-                <input
-                  type="text"
-                  placeholder="Ej: Cuello camisero con vivos azules"
-                  value={prodDescripcion}
-                  onChange={(e) => setProdDescripcion(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:ring-2 focus:ring-blue-500"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                    Descripción o Detalles (Opcional):
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ej: Cuello camisero con vivos azules"
+                    value={prodDescripcion}
+                    onChange={(e) => setProdDescripcion(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 uppercase mb-1">
+                    Año del Lote Inicial:
+                  </label>
+                  <select
+                    value={prodAnioLote}
+                    onChange={(e) => setProdAnioLote(Number(e.target.value))}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value={currentYear}>{currentYear} (código {String(currentYear).slice(-2)}-XXXX)</option>
+                    <option value={currentYear - 1}>{currentYear - 1} (código {String(currentYear - 1).slice(-2)}-XXXX)</option>
+                  </select>
+                </div>
               </div>
 
               {/* Matriz Dinámica de Tallas */}
-              <div className="pt-2 border-t border-slate-200">
-                <div className="flex items-center justify-between mb-2">
+              <div className="pt-2 border-t border-slate-200 space-y-2">
+                {prodTipoOrigen === 'confeccion_propia' && (
+                  <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200 text-[11px] text-indigo-900 leading-snug">
+                    <strong>Recomendado para confección propia:</strong> Crea la prenda con stock{' '}
+                    <strong>0</strong>, arma su <strong>Ficha Técnica</strong> en Administración →
+                    Fichas & Insumos, y luego ingresa el primer lote desde el botón{' '}
+                    <strong>Lote</strong> para congelar su costo histórico real.
+                  </div>
+                )}
+                <div className="flex items-center justify-between">
                   <label className="text-xs font-bold text-slate-800 uppercase">
                     Tallas, Precio Venta{isAdmin ? ', Costo (Opc.)' : ''} y Stock:
                   </label>
@@ -2597,14 +3068,29 @@ export const InventarioModule: React.FC = () => {
               </div>
 
               {isAdmin && (
-                <AsistenteCosto
-                  tipoOrigen={
-                    selectedProductoForTalla.tipo_origen === 'reventa'
-                      ? 'reventa'
-                      : 'confeccion_propia'
-                  }
-                  onAplicarCosto={(total) => setNuevaTallaCosto(total.toString())}
-                />
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 uppercase mb-1">
+                      Año del Lote Inicial:
+                    </label>
+                    <select
+                      value={nuevaTallaAnioLote}
+                      onChange={(e) => setNuevaTallaAnioLote(Number(e.target.value))}
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                    >
+                      <option value={currentYear}>{currentYear} ({String(currentYear).slice(-2)}-XXXX)</option>
+                      <option value={currentYear - 1}>{currentYear - 1} ({String(currentYear - 1).slice(-2)}-XXXX)</option>
+                    </select>
+                  </div>
+                  <AsistenteCosto
+                    tipoOrigen={
+                      selectedProductoForTalla.tipo_origen === 'reventa'
+                        ? 'reventa'
+                        : 'confeccion_propia'
+                    }
+                    onAplicarCosto={(total) => setNuevaTallaCosto(total.toString())}
+                  />
+                </div>
               )}
 
               <div className="flex gap-2 pt-2">
@@ -2804,7 +3290,7 @@ export const InventarioModule: React.FC = () => {
                       <th className="py-2.5 px-3">Talla</th>
                       <th className="py-2.5 px-3 text-center">Stock Actual</th>
                       <th className="py-2.5 px-3 text-center">Sumar (+)</th>
-                      <th className="py-2.5 px-3 text-right">Costo Unit. (Opc.)</th>
+                      <th className="py-2.5 px-3 text-right">Costo del Lote ($)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -2832,17 +3318,7 @@ export const InventarioModule: React.FC = () => {
                             />
                           </td>
                           <td className="py-2.5 px-3 text-right">
-                            {tieneBom ? (
-                              <div
-                                title="Costo sincronizado con Ficha Técnica (BOM). Edítalo desde Finanzas → Costeo."
-                                className="inline-flex items-center justify-end gap-1.5 px-2.5 py-1.5 bg-indigo-50 border border-indigo-200 rounded-lg text-xs font-bold text-indigo-800"
-                              >
-                                <span>{formatCurrency(fichaBom?.costo_variable_total ?? v.costo_unitario ?? 0)}</span>
-                                <span className="text-[9px] font-black uppercase bg-indigo-200/80 px-1 rounded">
-                                  BOM
-                                </span>
-                              </div>
-                            ) : (
+                            <div className="inline-flex flex-col items-end gap-0.5">
                               <input
                                 type="number"
                                 min="0"
@@ -2851,9 +3327,19 @@ export const InventarioModule: React.FC = () => {
                                 onChange={(e) =>
                                   setLoteCostos((prev) => ({ ...prev, [v.id]: e.target.value }))
                                 }
-                                className="w-28 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-right font-semibold text-slate-800"
+                                className={`w-28 px-2.5 py-1.5 bg-white border rounded-lg text-right font-semibold text-slate-800 ${
+                                  tieneBom ? 'border-indigo-300' : 'border-slate-200'
+                                }`}
                               />
-                            )}
+                              {tieneBom && (
+                                <span
+                                  title="Precargado desde la Ficha Técnica vigente. Puedes ajustarlo solo para este lote sin alterar la receta base."
+                                  className="text-[9px] font-bold text-indigo-700"
+                                >
+                                  Ficha BOM: {formatCurrency(fichaBom?.costo_variable_total ?? 0)} (editable)
+                                </span>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2862,17 +3348,32 @@ export const InventarioModule: React.FC = () => {
                 </table>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
-                  Motivo / Referencia del Lote (se guarda en Kardex):
-                </label>
-                <input
-                  type="text"
-                  placeholder="Ej: Lote #15 taller confección / Compra proveedor..."
-                  value={loteMotivo}
-                  onChange={(e) => setLoteMotivo(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    Año del Lote:
+                  </label>
+                  <select
+                    value={loteAnio}
+                    onChange={(e) => setLoteAnio(Number(e.target.value))}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
+                  >
+                    <option value={currentYear}>{currentYear} ({String(currentYear).slice(-2)}-XXXX)</option>
+                    <option value={currentYear - 1}>{currentYear - 1} ({String(currentYear - 1).slice(-2)}-XXXX)</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-bold uppercase text-slate-600 mb-1">
+                    Motivo / Referencia del Lote (se guarda en Kardex):
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ej: Producción Ene 2026 / Rollo tela vendaval..."
+                    value={loteMotivo}
+                    onChange={(e) => setLoteMotivo(e.target.value)}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-900"
+                  />
+                </div>
               </div>
 
               <div className="flex gap-2 pt-1">
@@ -2888,13 +3389,330 @@ export const InventarioModule: React.FC = () => {
                   disabled={savingLote}
                   className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-500/20 disabled:opacity-50"
                 >
-                  {savingLote ? 'Guardando lote...' : 'Ingresar Lote a Stock'}
+                  {savingLote ? 'Creando lote...' : 'Crear Lote(s) e Ingresar a Stock'}
                 </button>
               </div>
             </form>
           </div>
         </div>
       )}
+
+      {/* MODAL DE ÉXITO: LOTES CREADOS -> SALTO DIRECTO A IMPRIMIR QR */}
+      {lotesCreadosModal.length > 0 && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+          <div className="bg-white rounded-3xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                  Lotes Registrados con Costo Histórico
+                </span>
+                <h3 className="text-base font-black text-slate-900 flex items-center gap-2 mt-0.5">
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                  <span>¡Lote creado correctamente!</span>
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLotesCreadosModal([])}
+                className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-600">
+              Se asignaron los siguientes códigos cortos por lote. Puedes imprimir sus etiquetas QR ahora mismo:
+            </p>
+
+            <div className="space-y-1.5 max-h-56 overflow-y-auto border border-slate-100 rounded-2xl p-2 bg-slate-50">
+              {lotesCreadosModal.map((lt) => (
+                <div
+                  key={lt.loteId}
+                  className="flex items-center justify-between bg-white px-3 py-2 rounded-xl border border-slate-200 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-mono font-black text-indigo-700 text-sm">
+                      {lt.codigoLote}
+                    </span>
+                    <div className="text-[11px] text-slate-600 truncate">
+                      {lt.productoNombre} · Talla {lt.talla}
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[11px] shrink-0">
+                    {lt.cantidad} etiq.
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setLotesCreadosModal([])}
+                className="flex-1 py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100"
+              >
+                Más tarde
+              </button>
+              <button
+                type="button"
+                onClick={() => irAImprimirEtiquetasLotes(lotesCreadosModal)}
+                className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-md flex items-center justify-center gap-1.5"
+              >
+                <QrCode className="w-4 h-4" />
+                <span>Imprimir Etiquetas QR</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: DETALLE HISTÓRICO DEL LOTE (RECETA CONGELADA ficha_snapshot) */}
+      {selectedLoteDetalle && isAdmin && (() => {
+        const { lote, producto, variante } = selectedLoteDetalle;
+        const costoLt = Number(lote.costo_unitario) || 0;
+        const valorVivo = costoLt * (Number(lote.cantidad_disponible) || 0);
+        const snap = lote.ficha_snapshot as Record<string, any> | null | undefined;
+        const snapItems: any[] =
+          snap && Array.isArray(snap.ficha_tecnica_items)
+            ? snap.ficha_tecnica_items
+            : snap && Array.isArray(snap.items)
+              ? snap.items
+              : [];
+        const origenLabels: Record<string, string> = {
+          produccion: 'Confección Propia (Taller)',
+          compra: 'Compra a Proveedor (Reventa)',
+          inicial: 'Stock Inicial',
+          ajuste: 'Ajuste de Inventario',
+          devolucion: 'Devolución / Reingreso',
+        };
+        const fichaActual =
+          producto.tipo_origen !== 'reventa' ? fichasByVariante.get(variante.id) : undefined;
+
+        return (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4 overflow-y-auto">
+            <div className="bg-white rounded-3xl shadow-2xl max-w-lg w-full p-6 border border-slate-200 space-y-4 my-auto max-h-[90vh] flex flex-col">
+              <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600">
+                    Detalle Histórico del Lote (Inmutable)
+                  </span>
+                  <h3 className="text-lg font-black text-slate-900 flex items-center gap-2 mt-0.5">
+                    <span className="font-mono text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-lg text-base">
+                      {lote.codigo_lote}
+                    </span>
+                    <span className="text-sm font-bold text-slate-700">
+                      {producto.nombre} · {variante.talla}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    {producto.colegios?.nombre || 'General'} · Ingresado:{' '}
+                    {formatDateTime(lote.created_at)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedLoteDetalle(null)}
+                  className="text-slate-400 hover:text-slate-600 p-1 rounded-lg"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto space-y-4 pr-1">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <span className="block text-[10px] text-slate-500 uppercase font-bold">
+                      Unidades
+                    </span>
+                    <strong className="text-sm text-slate-900">
+                      {lote.cantidad_disponible} / {lote.cantidad_inicial}
+                    </strong>
+                  </div>
+                  <div
+                    className={`p-2.5 rounded-xl border ${
+                      costoLt > 0
+                        ? 'bg-emerald-50 border-emerald-200'
+                        : 'bg-amber-50 border-amber-300'
+                    }`}
+                  >
+                    <span
+                      className={`block text-[10px] uppercase font-bold ${
+                        costoLt > 0 ? 'text-emerald-700' : 'text-amber-800'
+                      }`}
+                    >
+                      Costo Unit. Lote
+                    </span>
+                    <strong
+                      className={`text-sm ${
+                        costoLt > 0 ? 'text-emerald-950' : 'text-amber-900'
+                      }`}
+                    >
+                      {costoLt > 0 ? formatCurrency(costoLt) : '$0 (Sin costo)'}
+                    </strong>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 col-span-2 sm:col-span-1">
+                    <span className="block text-[10px] text-slate-500 uppercase font-bold">
+                      Valor Vivo
+                    </span>
+                    <strong className="text-sm text-slate-900">
+                      {formatCurrency(valorVivo)}
+                    </strong>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs space-y-1">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Origen:</span>
+                    <strong className="text-slate-800">
+                      {origenLabels[lote.origen] || lote.origen}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Año del lote:</span>
+                    <strong className="text-slate-800">{lote.anio_lote}</strong>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Referencia / Nota:</span>
+                    <strong className="text-slate-800 text-right">
+                      {lote.referencia || 'Sin referencia'}
+                    </strong>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Registrado por:</span>
+                    <strong className="text-slate-800">
+                      {lote.usuario_nombre || 'Administrador'}
+                    </strong>
+                  </div>
+                </div>
+
+                {/* Foto histórica congelada de la Ficha Técnica */}
+                {snap ? (
+                  <div className="p-3.5 rounded-2xl border border-indigo-200 bg-indigo-50/50 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-black text-indigo-900 uppercase text-[11px]">
+                        Receta BOM Congelada al Ingresar
+                      </span>
+                      <span className="font-black text-indigo-950">
+                        {formatCurrency(Number(snap.costo_variable_total) || costoLt)}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] pt-1 border-t border-indigo-200/70">
+                      <div>
+                        <span className="block text-[10px] text-indigo-700">Materiales</span>
+                        <strong>{formatCurrency(Number(snap.subtotal_materiales_directos) || 0)}</strong>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-indigo-700">Merma</span>
+                        <strong>{formatCurrency(Number(snap.costo_merma) || 0)}</strong>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-indigo-700">Hilos / CIF</span>
+                        <strong>{formatCurrency(Number(snap.costo_insumos_menores) || 0)}</strong>
+                      </div>
+                      <div>
+                        <span className="block text-[10px] text-indigo-700">Mano de Obra</span>
+                        <strong>{formatCurrency(Number(snap.costo_mano_obra) || 0)}</strong>
+                      </div>
+                    </div>
+
+                    {snapItems.length > 0 ? (
+                      <div className="border border-indigo-100 rounded-xl overflow-hidden bg-white">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-indigo-50 text-indigo-800 text-[9px] font-bold uppercase">
+                            <tr>
+                              <th className="py-1.5 px-2.5">Material</th>
+                              <th className="py-1.5 px-2 text-center">Cant.</th>
+                              <th className="py-1.5 px-2 text-right">Costo Unit.</th>
+                              <th className="py-1.5 px-2.5 text-right">Subtotal</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {snapItems.map((it, idx) => (
+                              <tr key={idx}>
+                                <td className="py-1.5 px-2.5 font-semibold text-slate-800">
+                                  {it.nombre_insumo}{' '}
+                                  <span className="text-slate-400 text-[10px]">
+                                    ({it.unidad_consumo})
+                                  </span>
+                                </td>
+                                <td className="py-1.5 px-2 text-center">{it.cantidad}</td>
+                                <td className="py-1.5 px-2 text-right text-slate-600">
+                                  {formatCurrency(Number(it.costo_unitario_consumo) || 0)}
+                                </td>
+                                <td className="py-1.5 px-2.5 text-right font-bold text-slate-900">
+                                  {formatCurrency(Number(it.subtotal) || 0)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : (
+                      <p className="text-[10px] text-indigo-800/80">
+                        Este lote guardó los totales históricos de su ficha (los lotes creados a partir de ahora también guardan el listado individual de telas e insumos).
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-3 rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-[11px] text-slate-500 text-center">
+                    Este lote no tiene una foto de Ficha Técnica (BOM) adjunta.
+                  </div>
+                )}
+
+                {/* Asignar costo inicial si este lote puntual está en $0 */}
+                {costoLt <= 0 && (
+                  <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 space-y-2.5 text-xs">
+                    <p className="font-black text-amber-950">
+                      Este lote se registró sin costo ($0)
+                    </p>
+                    <p className="text-[11px] text-amber-900">
+                      Puedes asignarle su costo histórico real ahora. Esta acción solo aplica a lotes en $0 y nunca modifica lotes que ya tengan costo.
+                    </p>
+                    <div className="flex gap-2">
+                      <input
+                        type="number"
+                        min="1"
+                        placeholder="Ej: 29917"
+                        value={loteDetalleCostoInput}
+                        onChange={(e) => setLoteDetalleCostoInput(e.target.value)}
+                        className="flex-1 px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs font-bold text-slate-900"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingLoteCostoCero || !(parseFloat(loteDetalleCostoInput) > 0)}
+                        onClick={() => {
+                          const num = parseFloat(loteDetalleCostoInput);
+                          handleAsignarCostoCeroLotes({
+                            varianteId: variante.id,
+                            loteId: lote.id,
+                            costoUnitario: num,
+                            fichaSnapshot:
+                              fichaActual && Math.abs((Number(fichaActual.costo_variable_total) || 0) - num) < 2
+                                ? fichaActual
+                                : null,
+                            confirmMsg: `¿Asignar ${formatCurrency(num)} como costo histórico al lote ${lote.codigo_lote}?`,
+                          });
+                        }}
+                        className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl font-bold text-xs shrink-0"
+                      >
+                        {savingLoteCostoCero ? 'Guardando...' : 'Asignar Costo'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedLoteDetalle(null)}
+                className="w-full py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-100"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* MODAL ESCÁNER QR PARA INVENTARIO */}
       <QrScannerModal

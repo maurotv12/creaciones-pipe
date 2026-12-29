@@ -19,6 +19,7 @@ import {
   DollarSign,
   X,
   Sparkles,
+  History,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -27,10 +28,13 @@ import {
   FichaTecnica,
   FichaTecnicaItem,
   Insumo,
+  InsumoHistorialPrecio,
+  LoteInventario,
   Producto,
   Variante,
 } from '@/lib/types';
-import { formatCurrency, formatUnitCost, sortVariantes } from '@/lib/formatters';
+import { formatCurrency, formatDateTime, formatUnitCost, sortVariantes } from '@/lib/formatters';
+import { useAuth } from '@/lib/authContext';
 import {
   calcularCostoPorConsumo,
   calcularPrecioSugerido,
@@ -74,12 +78,20 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
   colegios,
   onRefreshData,
 }) => {
+  const { currentUser } = useAuth();
   const [vista, setVista] = useState<'fichas' | 'insumos'>('fichas');
   const [loading, setLoading] = useState(true);
   const [tablaFaltante, setTablaFaltante] = useState(false);
 
   const [insumos, setInsumos] = useState<Insumo[]>([]);
   const [fichas, setFichas] = useState<FichaTecnica[]>([]);
+  const [lotesSinCosto, setLotesSinCosto] = useState<LoteInventario[]>([]);
+  const [asignandoCostoCero, setAsignandoCostoCero] = useState(false);
+
+  // --- Historial de Precios por Insumo ---
+  const [historialInsumoTarget, setHistorialInsumoTarget] = useState<Insumo | null>(null);
+  const [historialPrecios, setHistorialPrecios] = useState<InsumoHistorialPrecio[]>([]);
+  const [loadingHistorial, setLoadingHistorial] = useState(false);
 
   // --- Estado Catálogo de Insumos ---
   const [searchInsumo, setSearchInsumo] = useState('');
@@ -127,23 +139,34 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
     setLoading(true);
     setTablaFaltante(false);
     try {
-      const [insRes, ficRes] = await Promise.all([
+      const [insRes, ficRes, lotesCeroRes] = await Promise.all([
         supabase.from('insumos').select('*').order('nombre'),
         supabase
           .from('fichas_tecnicas')
           .select('*, ficha_tecnica_items(*)')
           .order('updated_at', { ascending: false }),
+        supabase
+          .from('lotes_inventario')
+          .select('id, variante_id, codigo_lote, cantidad_disponible, costo_unitario')
+          .gt('cantidad_disponible', 0)
+          .eq('costo_unitario', 0),
       ]);
 
       if (isMissingTableError(insRes.error) || isMissingTableError(ficRes.error)) {
         setTablaFaltante(true);
         setInsumos([]);
         setFichas([]);
+        setLotesSinCosto([]);
         return;
       }
 
       if (insRes.data) setInsumos(insRes.data as Insumo[]);
       if (ficRes.data) setFichas(ficRes.data as FichaTecnica[]);
+      if (!lotesCeroRes.error && lotesCeroRes.data) {
+        setLotesSinCosto(lotesCeroRes.data as LoteInventario[]);
+      } else {
+        setLotesSinCosto([]);
+      }
     } catch (err) {
       console.error('Error cargando insumos y fichas técnicas:', err);
     } finally {
@@ -163,6 +186,16 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
     }
     return map;
   }, [fichas]);
+
+  const lotesSinCostoByVariante = useMemo(() => {
+    const map = new Map<string, LoteInventario[]>();
+    for (const l of lotesSinCosto) {
+      const list = map.get(l.variante_id) || [];
+      list.push(l);
+      map.set(l.variante_id, list);
+    }
+    return map;
+  }, [lotesSinCosto]);
 
   // Detectar insumos y fichas desactualizados (cuando el precio del catálogo cambió respecto a la ficha)
   const { outdatedInsumoIds, outdatedFichaIds } = useMemo(() => {
@@ -358,11 +391,46 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
           .eq('id', editingInsumo.id);
         if (error) throw error;
         if (precioCambio) {
+          // Registrar cambio en historial de precios de insumos (silencioso si falta Sección 25)
+          const { error: histErr } = await supabase.from('insumos_historial_precios').insert({
+            insumo_id: editingInsumo.id,
+            precio_compra_anterior: Number(editingInsumo.precio_compra) || 0,
+            precio_compra_nuevo: precioNum,
+            costo_consumo_anterior: Number(editingInsumo.costo_por_unidad_consumo) || 0,
+            costo_consumo_nuevo: costoConsumo,
+            factor_conversion: factorNum,
+            proveedor: insProveedor.trim() || editingInsumo.proveedor || null,
+            notas: insNotas.trim() || null,
+            usuario_nombre: currentUser?.nombre || 'Administrador',
+          });
+          if (histErr && !isMissingTableError(histErr)) {
+            console.warn('Aviso historial de precios de insumo:', histErr.message);
+          }
           updatedInsumoForSync = { ...editingInsumo, ...payload };
         }
       } else {
-        const { error } = await supabase.from('insumos').insert([payload]);
+        const { data: insertedIns, error } = await supabase
+          .from('insumos')
+          .insert([payload])
+          .select()
+          .single();
         if (error) throw error;
+        if (insertedIns) {
+          const { error: histErr } = await supabase.from('insumos_historial_precios').insert({
+            insumo_id: insertedIns.id,
+            precio_compra_anterior: 0,
+            precio_compra_nuevo: precioNum,
+            costo_consumo_anterior: 0,
+            costo_consumo_nuevo: costoConsumo,
+            factor_conversion: factorNum,
+            proveedor: insProveedor.trim() || null,
+            notas: 'Precio inicial registrado',
+            usuario_nombre: currentUser?.nombre || 'Administrador',
+          });
+          if (histErr && !isMissingTableError(histErr)) {
+            console.warn('Aviso historial inicial de insumo:', histErr.message);
+          }
+        }
       }
 
       setShowInsumoModal(false);
@@ -399,10 +467,32 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
     await loadCosteoData();
   };
 
+  const openHistorialInsumo = async (ins: Insumo) => {
+    setHistorialInsumoTarget(ins);
+    setLoadingHistorial(true);
+    setHistorialPrecios([]);
+    try {
+      const { data, error } = await supabase
+        .from('insumos_historial_precios')
+        .select('*')
+        .eq('insumo_id', ins.id)
+        .order('created_at', { ascending: false })
+        .limit(50);
+
+      if (!error && data) {
+        setHistorialPrecios(data as InsumoHistorialPrecio[]);
+      }
+    } catch (err) {
+      console.warn('No se pudo cargar historial de insumo:', err);
+    } finally {
+      setLoadingHistorial(false);
+    }
+  };
+
   /**
-   * Cuando cambia el precio de un insumo (ej. subió el rollo de tela),
-   * recalcula todas las fichas técnicas que usan ese insumo y sincroniza variantes.costo_unitario.
-   * Las ventas pasadas NO se tocan porque guardan su propio snapshot en detalles_venta.costo_unitario.
+   * Cuando cambia el precio de un insumo (ej. subió el rollo de tela en 2026),
+   * recalcula SOLO las Fichas Técnicas (costo de reposición para próximos lotes).
+   * NUNCA modifica el costo histórico del stock ya existente en bodega ni las ventas pasadas.
    */
   const handleRecalcularFichasPorInsumo = async (ins: Insumo) => {
     const fichasAfectadas = fichas.filter((f) =>
@@ -414,9 +504,9 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
     }
     if (
       !confirm(
-        `Se actualizarán ${fichasAfectadas.length} ficha(s) técnica(s) que usan "${ins.nombre}" al nuevo costo de ${formatUnitCost(
+        `Se actualizarán ${fichasAfectadas.length} ficha(s) técnica(s) (Costo de Reposición HOY) que usan "${ins.nombre}" al nuevo costo de ${formatUnitCost(
           ins.costo_por_unidad_consumo
-        )} por ${ins.unidad_consumo}, y se actualizará el costo actual en Inventario.\n\nLas ventas ya registradas en el pasado NO se modificarán (conservan su costo histórico). ¿Continuar?`
+        )} por ${ins.unidad_consumo}.\n\nEl stock que YA está en bodega (lotes anteriores) y las ventas pasadas NO se modificarán; el nuevo costo aplicará solo a los próximos lotes que ingreses. ¿Continuar?`
       )
     ) {
       return;
@@ -486,16 +576,13 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
           const { costo_merma: _cm, ...baseUpd } = fichaUpd;
           await supabase.from('fichas_tecnicas').update(baseUpd).eq('id', ficha.id);
         }
-
-        await supabase
-          .from('variantes')
-          .update({ costo_unitario: totales.costoVariableTotal })
-          .eq('id', ficha.variante_id);
       }
 
       await loadCosteoData();
       onRefreshData?.();
-      alert(`¡Listo! Se recalcularon ${fichasAfectadas.length} ficha(s) técnica(s) y sus tallas en inventario.`);
+      alert(
+        `¡Listo! Se recalcularon ${fichasAfectadas.length} ficha(s) técnica(s) para tus próximos lotes.\n\nLos lotes ya existentes en bodega conservan su costo histórico intacto.`
+      );
     } catch (err: any) {
       alert('Error recalculando fichas: ' + err.message);
     } finally {
@@ -617,12 +704,89 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       }
     }
 
-    // Sincronizar costo_unitario en variantes para POS e Inventario
-    const { error: varErr } = await supabase
-      .from('variantes')
-      .update({ costo_unitario: totalesLive.costoVariableTotal })
-      .eq('id', variante.id);
-    if (varErr) throw varErr;
+    // NO sobrescribir el costo histórico de bodega si ya hay stock o costo registrado.
+    // Solo inicializar si la variante no tiene stock ni costo previo.
+    if (variante.stock === 0 && (Number(variante.costo_unitario) || 0) === 0) {
+      await supabase
+        .from('variantes')
+        .update({ costo_unitario: totalesLive.costoVariableTotal })
+        .eq('id', variante.id);
+    }
+  };
+
+  const handleAsignarCostoALotesCero = async () => {
+    if (!selectedVariante || !selectedProducto) return;
+    const pendientes = lotesSinCostoByVariante.get(selectedVariante.id) || [];
+    if (pendientes.length === 0 || totalesLive.costoVariableTotal <= 0) return;
+
+    const listaTexto = pendientes
+      .map((l) => `${l.codigo_lote} (${l.cantidad_disponible} und.)`)
+      .join(', ');
+
+    if (
+      !confirm(
+        `¿Asignar el costo de esta ficha (${formatCurrency(
+          totalesLive.costoVariableTotal
+        )}) únicamente a los lotes que están en $0 de ${selectedProducto.nombre} (${selectedVariante.talla})?\n\nLotes a actualizar: ${listaTexto}\n\nLos lotes que ya tienen un costo histórico mayor a $0 NO se modificarán.`
+      )
+    ) {
+      return;
+    }
+
+    setAsignandoCostoCero(true);
+    setFeedbackMsg(null);
+    try {
+      const fichaSnapshot = {
+        mano_obra_modo: modModo,
+        mano_obra_valor: parseFloat(modValor) || 0,
+        minutos_confeccion: parseFloat(modMinutos) || 0,
+        tarifa_hora_mod: parseFloat(modTarifaHora) || 0,
+        insumos_menores_modo: menoresModo,
+        insumos_menores_valor: parseFloat(menoresValor) || 0,
+        merma_pct: Math.min(50, Math.max(0, parseFloat(mermaPct) || 0)),
+        costo_merma: totalesLive.costoMerma,
+        subtotal_materiales_directos: totalesLive.subtotalMaterialesDirectos,
+        costo_insumos_menores: totalesLive.costoInsumosMenores,
+        costo_mano_obra: totalesLive.costoManoObra,
+        costo_variable_total: totalesLive.costoVariableTotal,
+        ficha_tecnica_items: draftItems.map((it) => {
+          const cant = Math.max(0, parseFloat(it.cantidad) || 0);
+          return {
+            nombre_insumo: it.nombre_insumo,
+            unidad_consumo: it.unidad_consumo,
+            cantidad: cant,
+            costo_unitario_consumo: it.costo_unitario_consumo,
+            subtotal: Math.round(cant * it.costo_unitario_consumo),
+          };
+        }),
+      };
+
+      const res = await fetch('/api/inventario/lotes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'asignar_costo_cero',
+          variante_id: selectedVariante.id,
+          costo_unitario: totalesLive.costoVariableTotal,
+          ficha_snapshot: fichaSnapshot,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'No se pudo asignar el costo a los lotes en $0.');
+
+      await loadCosteoData();
+      onRefreshData?.();
+      setFeedbackMsg({
+        type: 'ok',
+        text: `Costo histórico (${formatCurrency(
+          totalesLive.costoVariableTotal
+        )}) asignado a ${json.updatedCount || pendientes.length} lote(s) que estaban en $0.`,
+      });
+    } catch (err: any) {
+      setFeedbackMsg({ type: 'err', text: 'Error asignando costo a lotes en $0: ' + err.message });
+    } finally {
+      setAsignandoCostoCero(false);
+    }
   };
 
   const handleSaveFicha = async () => {
@@ -633,9 +797,12 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       await persistFichaParaVariante(selectedVariante, selectedProducto.id);
       await loadCosteoData();
       onRefreshData?.();
+      const tieneStock = selectedVariante.stock > 0;
       setFeedbackMsg({
         type: 'ok',
-        text: `Ficha guardada y costo (${formatCurrency(totalesLive.costoVariableTotal)}) sincronizado con Inventario y POS.`,
+        text: tieneStock
+          ? `Ficha de reposición guardada (${formatCurrency(totalesLive.costoVariableTotal)}). Aplicará a los próximos lotes que ingreses; el stock actual (${selectedVariante.stock} und.) conserva su costo histórico.`
+          : `Ficha de reposición guardada (${formatCurrency(totalesLive.costoVariableTotal)}). Se aplicará automáticamente al próximo lote que ingreses.`,
       });
     } catch (err: any) {
       setFeedbackMsg({ type: 'err', text: 'Error al guardar ficha: ' + err.message });
@@ -860,7 +1027,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                             <span>{ins.nombre}</span>
                             {isOutdated && (
                               <span
-                                title="Hay fichas técnicas guardadas con un precio anterior de este insumo. Pulsa Sincronizar."
+                                title="Hay fichas técnicas guardadas con un precio anterior de este insumo. Pulsa Actualizar Fichas (no modifica el stock ya existente)."
                                 className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[9px] font-black uppercase"
                               >
                                 Desactualizado
@@ -895,7 +1062,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                               <button
                                 onClick={() => handleRecalcularFichasPorInsumo(ins)}
                                 disabled={recalculandoInsumoId === ins.id}
-                                title="Recalcular fichas e inventario con el precio actual de este insumo"
+                                title="Recalcular fichas técnicas (costo de reposición) sin alterar lotes existentes"
                                 className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 border ${
                                   isOutdated
                                     ? 'bg-amber-500 hover:bg-amber-600 text-white border-amber-600 shadow-sm'
@@ -907,9 +1074,16 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                                     recalculandoInsumoId === ins.id ? 'animate-spin' : ''
                                   }`}
                                 />
-                                <span>Sincronizar</span>
+                                <span>Actualizar Fichas</span>
                               </button>
                             )}
+                            <button
+                              onClick={() => openHistorialInsumo(ins)}
+                              className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg"
+                              title="Ver historial de precios de compra"
+                            >
+                              <History className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               onClick={() => openEditInsumo(ins)}
                               className="p-1.5 text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg"
@@ -1113,8 +1287,8 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                         <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                         <span>
                           <strong>Precio de insumo desactualizado:</strong> Uno o más materiales de esta ficha
-                          cambiaron de precio en el Catálogo de Insumos. Sincronízalos desde el catálogo para
-                          mantener el CVU al día.
+                          cambiaron de precio en el Catálogo de Insumos. Actualiza las fichas para que los{' '}
+                          <strong>próximos lotes</strong> reflejen el nuevo costo (tu stock actual en bodega conserva su costo histórico).
                         </span>
                       </div>
                       <button
@@ -1413,12 +1587,12 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                   </div>
                 </div>
 
-                {/* Resumen de Costo Variable Unitario y Precio Sugerido */}
+                {/* Resumen de Costo Variable Unitario (Reposición HOY) vs Costo Real en Bodega */}
                 <div className="p-4 rounded-2xl bg-gradient-to-br from-slate-900 to-indigo-950 text-white space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
                     <div>
                       <p className="text-[10px] font-bold uppercase text-indigo-300">
-                        Costo Variable Unitario (CVU)
+                        Costo Ficha HOY (Reposición)
                       </p>
                       <p className="text-2xl font-black">
                         {formatCurrency(totalesLive.costoVariableTotal)}
@@ -1429,6 +1603,21 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                         {formatCurrency(totalesLive.costoInsumosMenores)} · MOD:{' '}
                         {formatCurrency(totalesLive.costoManoObra)}
                       </p>
+                      {selectedVariante.stock > 0 && (
+                        <div className="mt-1.5 inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-white/10 text-[10px]">
+                          <span className="text-indigo-200">
+                            Bodega ({selectedVariante.stock} und.):
+                          </span>
+                          <strong className="text-white">
+                            {formatCurrency(Number(selectedVariante.costo_unitario) || 0)}
+                          </strong>
+                          {Math.abs((Number(selectedVariante.costo_unitario) || 0) - totalesLive.costoVariableTotal) > 1 && (
+                            <span className="text-amber-300 font-bold">
+                              (histórico intacto)
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     <div>
@@ -1480,6 +1669,40 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                   </div>
                 </div>
 
+                {/* Aviso para asignar costo de esta ficha a lotes que nacieron en $0 */}
+                {(() => {
+                  const pendientes = lotesSinCostoByVariante.get(selectedVariante.id) || [];
+                  if (pendientes.length === 0 || totalesLive.costoVariableTotal <= 0) return null;
+                  return (
+                    <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-black">
+                            Esta talla tiene {pendientes.length} lote(s) activo(s) sin costo ($0):
+                          </p>
+                          <p className="text-[11px] text-amber-900 mt-0.5">
+                            {pendientes
+                              .map((l) => `${l.codigo_lote} (${l.cantidad_disponible} und.)`)
+                              .join(' · ')}
+                            . Puedes congelar el costo de esta ficha únicamente en esos lotes (sin tocar lotes que ya tienen costo).
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={asignandoCostoCero}
+                        onClick={handleAsignarCostoALotesCero}
+                        className="px-3 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl font-bold text-[11px] shrink-0 shadow-sm"
+                      >
+                        {asignandoCostoCero
+                          ? 'Asignando...'
+                          : `Asignar costo (${formatCurrency(totalesLive.costoVariableTotal)}) a lotes en $0`}
+                      </button>
+                    </div>
+                  );
+                })()}
+
                 {/* Notas y Botón Guardar */}
                 <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
                   <input
@@ -1496,7 +1719,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                     className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-black shadow-md shadow-indigo-500/20 flex items-center justify-center gap-2 shrink-0"
                   >
                     <Save className="w-4 h-4" />
-                    <span>{savingFicha ? 'Guardando...' : 'Guardar Ficha y Sincronizar Costo'}</span>
+                    <span>{savingFicha ? 'Guardando...' : 'Guardar Ficha (Costo de Reposición)'}</span>
                   </button>
                 </div>
 
@@ -1698,6 +1921,120 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* MODAL HISTORIAL DE PRECIOS DE COMPRA POR INSUMO           */}
+      {/* ========================================================= */}
+      {historialInsumoTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-2xl rounded-3xl shadow-2xl p-6 space-y-4 max-h-[85vh] flex flex-col">
+            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
+              <div>
+                <span className="text-[10px] font-bold uppercase text-emerald-700">
+                  Auditoría Histórica de Costos
+                </span>
+                <h4 className="text-base font-black text-slate-900 flex items-center gap-2">
+                  <History className="w-4 h-4 text-emerald-600" />
+                  <span>Historial de precios: {historialInsumoTarget.nombre}</span>
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Precio vigente: <strong>{formatCurrency(historialInsumoTarget.precio_compra)}</strong> por{' '}
+                  {historialInsumoTarget.unidad_compra} ({formatUnitCost(historialInsumoTarget.costo_por_unidad_consumo)} /{' '}
+                  {historialInsumoTarget.unidad_consumo})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHistorialInsumoTarget(null)}
+                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-xl"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto border border-slate-100 rounded-2xl">
+              {loadingHistorial ? (
+                <p className="p-8 text-center text-xs text-slate-400">Cargando historial...</p>
+              ) : historialPrecios.length === 0 ? (
+                <p className="p-8 text-center text-xs text-slate-500">
+                  Aún no hay cambios registrados para este insumo (aparecerán cada vez que actualices su precio).
+                </p>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-500 text-[10px] font-bold uppercase sticky top-0">
+                    <tr>
+                      <th className="py-2.5 px-3">Fecha</th>
+                      <th className="py-2.5 px-3 text-right">Anterior</th>
+                      <th className="py-2.5 px-3 text-right">Nuevo</th>
+                      <th className="py-2.5 px-3 text-center">Variación</th>
+                      <th className="py-2.5 px-3 text-right">Consumo</th>
+                      <th className="py-2.5 px-3">Usuario / Nota</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {historialPrecios.map((h) => {
+                      const ant = Number(h.precio_compra_anterior) || 0;
+                      const nvo = Number(h.precio_compra_nuevo) || 0;
+                      const diff = nvo - ant;
+                      const pct = ant > 0 ? Math.round((diff / ant) * 100) : null;
+                      return (
+                        <tr key={h.id} className="hover:bg-slate-50">
+                          <td className="py-2 px-3 whitespace-nowrap text-slate-600">
+                            {formatDateTime(h.created_at)}
+                          </td>
+                          <td className="py-2 px-3 text-right text-slate-500">
+                            {ant > 0 ? formatCurrency(ant) : 'Inicial'}
+                          </td>
+                          <td className="py-2 px-3 text-right font-bold text-slate-900">
+                            {formatCurrency(nvo)}
+                          </td>
+                          <td className="py-2 px-3 text-center whitespace-nowrap">
+                            {ant === 0 ? (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">
+                                Registro
+                              </span>
+                            ) : (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  diff > 0
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : diff < 0
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {diff > 0 ? '+' : ''}
+                                {formatCurrency(diff)}
+                                {pct !== null ? ` (${diff > 0 ? '+' : ''}${pct}%)` : ''}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right text-slate-700 font-semibold">
+                            {formatUnitCost(h.costo_consumo_nuevo)}
+                          </td>
+                          <td className="py-2 px-3 text-[11px] text-slate-600">
+                            <span className="font-semibold text-slate-800">{h.usuario_nombre || 'Admin'}</span>
+                            {h.proveedor ? ` · ${h.proveedor}` : ''}
+                            {h.notas ? <div className="text-[10px] text-slate-400">{h.notas}</div> : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setHistorialInsumoTarget(null)}
+              className="w-full py-2.5 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              Cerrar
+            </button>
+          </div>
         </div>
       )}
 

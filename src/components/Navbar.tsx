@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import {
   ShoppingCart,
   Package,
@@ -23,18 +25,15 @@ import { formatCurrency } from '@/lib/formatters';
 import { useAuth } from '@/lib/authContext';
 
 interface NavbarProps {
-  currentTab: string;
-  setCurrentTab: (tab: string) => void;
   sesionActiva: SesionCaja | null;
   config: ConfiguracionNegocio | null;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
-  currentTab,
-  setCurrentTab,
   sesionActiva,
   config
 }) => {
+  const pathname = usePathname() || '/pos';
   const { currentUser, isAdmin, logout } = useAuth();
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -74,17 +73,18 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   const allNavItems = [
-    { id: 'pos', label: 'Caja POS', icon: ShoppingCart, adminOnly: false },
-    { id: 'ventas', label: 'Ventas', icon: ReceiptText, adminOnly: false },
-    { id: 'inventario', label: 'Inventario', icon: Package, adminOnly: false },
-    { id: 'confeccion', label: 'Confección', icon: Scissors, adminOnly: false },
-    { id: 'caja', label: 'Turno Caja', icon: DollarSign, adminOnly: false },
-    { id: 'qr', label: 'Códigos QR', icon: QrCode, adminOnly: true },
-    { id: 'admin', label: 'Administración', icon: ShieldCheck, adminOnly: true },
-    { id: 'configuracion', label: 'Ajustes', icon: Settings, adminOnly: true },
+    { id: 'pos', href: '/pos', label: 'Caja POS', icon: ShoppingCart, adminOnly: false },
+    { id: 'ventas', href: '/ventas', label: 'Ventas', icon: ReceiptText, adminOnly: false },
+    { id: 'inventario', href: '/inventario', label: 'Inventario', icon: Package, adminOnly: false },
+    { id: 'confeccion', href: '/confeccion', label: 'Confección', icon: Scissors, adminOnly: false },
+    { id: 'caja', href: '/caja', label: 'Turno Caja', icon: DollarSign, adminOnly: false },
+    { id: 'qr', href: '/qr', label: 'Códigos QR', icon: QrCode, adminOnly: true },
+    { id: 'admin', href: '/admin', label: 'Administración', icon: ShieldCheck, adminOnly: true },
+    { id: 'configuracion', href: '/configuracion', label: 'Ajustes', icon: Settings, adminOnly: true },
   ];
 
   const navItems = allNavItems.filter((item) => !item.adminOnly || isAdmin);
+  const isPathActive = (href: string) => pathname === href || pathname.startsWith(`${href}/`);
 
   return (
     <>
@@ -93,7 +93,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
             {/* Logo / Nombre del Negocio */}
-            <div className="flex items-center gap-3">
+            <Link href="/pos" className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
                 <Scissors className="w-5 h-5" />
               </div>
@@ -105,17 +105,17 @@ export const Navbar: React.FC<NavbarProps> = ({
                   Uniformes Escolares & Confección
                 </p>
               </div>
-            </div>
+            </Link>
 
             {/* Pestañas para Escritorio */}
             <nav className="hidden lg:flex items-center gap-1 bg-slate-100 p-1.5 rounded-2xl border border-slate-200/80">
               {navItems.map((item) => {
                 const Icon = item.icon;
-                const isActive = currentTab === item.id;
+                const isActive = isPathActive(item.href);
                 return (
-                  <button
+                  <Link
                     key={item.id}
-                    onClick={() => setCurrentTab(item.id)}
+                    href={item.href}
                     className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
                       isActive
                         ? 'bg-white text-blue-600 shadow-sm'
@@ -124,7 +124,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   >
                     <Icon className={`w-4 h-4 ${isActive ? 'text-blue-600' : 'text-slate-500'}`} />
                     <span>{item.label}</span>
-                  </button>
+                  </Link>
                 );
               })}
             </nav>
@@ -132,23 +132,23 @@ export const Navbar: React.FC<NavbarProps> = ({
             {/* Zona Derecha: Mi Caja + Usuario + Cerrar Sesión */}
             <div className="flex items-center gap-2">
               {sesionActiva ? (
-                <button
-                  onClick={() => setCurrentTab('caja')}
+                <Link
+                  href="/caja"
                   className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold hover:bg-emerald-100 transition-colors shadow-sm"
                   title="Tu turno de caja está abierto"
                 >
                   <CircleDot className="w-3 h-3 text-emerald-600 animate-pulse" />
                   <span>Mi Caja: {formatCurrency(sesionActiva.monto_apertura)}</span>
-                </button>
+                </Link>
               ) : (
-                <button
-                  onClick={() => setCurrentTab('caja')}
+                <Link
+                  href="/caja"
                   className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold hover:bg-rose-100 transition-colors shadow-sm"
                   title="Debes abrir tu turno de caja para poder vender"
                 >
                   <AlertCircle className="w-3 h-3 text-rose-600" />
                   <span>Sin Turno Abierto</span>
-                </button>
+                </Link>
               )}
 
               {/* Tarjeta de Usuario Logueado (clic para cambiar clave/PIN) */}
@@ -210,11 +210,11 @@ export const Navbar: React.FC<NavbarProps> = ({
         >
           {navItems.map((item) => {
             const Icon = item.icon;
-            const isActive = currentTab === item.id;
+            const isActive = isPathActive(item.href);
             return (
-              <button
+              <Link
                 key={item.id}
-                onClick={() => setCurrentTab(item.id)}
+                href={item.href}
                 className={`flex flex-col items-center justify-center gap-1 transition-colors relative ${
                   isAdmin ? 'min-w-[70px] flex-1 shrink-0 px-1.5' : ''
                 } ${
@@ -223,7 +223,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               >
                 <Icon className={`w-4 h-4 ${isActive ? 'stroke-[2.5]' : 'stroke-2'}`} />
                 <span className="text-[10px] truncate max-w-[66px]">{item.label}</span>
-              </button>
+              </Link>
             );
           })}
         </div>
