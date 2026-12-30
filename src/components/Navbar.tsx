@@ -76,7 +76,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'pos', href: '/pos', label: 'Caja POS', icon: ShoppingCart, adminOnly: false },
     { id: 'ventas', href: '/ventas', label: 'Ventas', icon: ReceiptText, adminOnly: false },
     { id: 'inventario', href: '/inventario', label: 'Inventario', icon: Package, adminOnly: false },
-    { id: 'confeccion', href: '/confeccion', label: 'Confección', icon: Scissors, adminOnly: false },
+    { id: 'confeccion', href: '/confeccion', label: 'Confección', icon: Scissors, adminOnly: true },
     { id: 'caja', href: '/caja', label: 'Turno Caja', icon: DollarSign, adminOnly: false },
     { id: 'qr', href: '/qr', label: 'Códigos QR', icon: QrCode, adminOnly: true },
     { id: 'admin', href: '/admin', label: 'Administración', icon: ShieldCheck, adminOnly: true },

@@ -66,6 +66,7 @@ const ADMIN_ONLY_TABLES = new Set([
   'ficha_tecnica_items',
   'gastos_fijos',
   'detalle_venta_lotes',
+  'pedidos_confeccion',
 ]);
 
 const SENSITIVE_COLUMNS_FOR_VENDEDOR = new Set([
@@ -370,24 +371,28 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // 11. Pedidos de Confección
+  // 11. Pedidos de Confección (exclusivo de Administrador; también cubierto por ADMIN_ONLY_TABLES)
   if (table === 'pedidos_confeccion') {
     if (action === 'delete') return forbidden();
-    if (!isAdmin && action === 'insert' && payload && typeof payload === 'object') {
-      payload = { ...payload, costo_estimado: 0 };
-    }
-    if (!isAdmin && action === 'update' && payload && typeof payload === 'object') {
-      if (payload.estado === 'anulado' && !hasAdminPrivilege) {
-        return forbidden('Anular un pedido de confección requiere PIN de Administrador.');
-      }
-      const { costo_estimado: _omit, ...safePayload } = payload;
-      payload = safePayload;
-    }
   }
 
-  // 12. Abonos
+  // 12. Abonos (creación exclusiva de Admin; vendedores solo leen los de sus propias sesiones de caja para arqueo)
   if (table === 'abonos') {
     if (action === 'update' || action === 'delete') return forbidden();
+    if (!isAdmin && action === 'insert') {
+      return forbidden('Registrar abonos de confección es exclusivo del Administrador.');
+    }
+    if (!isAdmin && action === 'select') {
+      const { data: misSesiones } = await supabase
+        .from('sesiones_caja')
+        .select('id')
+        .eq('usuario_id', auth.user.id);
+      const sessionIds = (misSesiones || []).map((s: any) => s.id).filter(Boolean);
+      if (sessionIds.length === 0) {
+        return NextResponse.json({ data: [], error: null, count: 0 });
+      }
+      filters.push({ op: 'in', column: 'sesion_caja_id', value: sessionIds });
+    }
   }
 
   // 13. Clientes

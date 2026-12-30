@@ -1,10 +1,9 @@
-'use client';
+import { enforceAdminRoute } from '@/lib/routeGuard';
+import { ConfeccionRouteClient } from './ConfeccionRouteClient';
 
-import { ConfeccionModule } from '@/components/ConfeccionModule';
-import { useAppState } from '@/lib/appStateContext';
+export const dynamic = 'force-dynamic';
 
-export default function ConfeccionPage() {
-  const { sesionActiva, config } = useAppState();
-
-  return <ConfeccionModule sesionActiva={sesionActiva} config={config} />;
+export default async function ConfeccionPage() {
+  await enforceAdminRoute();
+  return <ConfeccionRouteClient />;
 }

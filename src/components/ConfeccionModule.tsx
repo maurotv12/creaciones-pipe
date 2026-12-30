@@ -18,7 +18,8 @@ import {
   School,
   Ban,
   Users,
-  Lock
+  Lock,
+  ShieldAlert
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { PedidoConfeccion, Abono, Colegio, SesionCaja, ConfiguracionNegocio, Cliente } from '@/lib/types';
@@ -79,10 +80,11 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
   const [ticketParaImprimir, setTicketParaImprimir] = useState<TicketData | null>(null);
 
   useEffect(() => {
+    if (!isAdmin) return;
     loadPedidos();
     loadColegios();
     loadClientesDirectory().then(setClientesList);
-  }, []);
+  }, [isAdmin]);
 
   const loadColegios = async () => {
     const { data } = await supabase.from('colegios').select('*').order('nombre');
@@ -456,6 +458,20 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
         return null;
     }
   };
+
+  if (!isAdmin) {
+    return (
+      <div className="max-w-md mx-auto my-16 p-8 bg-white rounded-3xl border border-rose-200 shadow-sm text-center space-y-4">
+        <div className="w-16 h-16 rounded-3xl bg-rose-50 text-rose-600 mx-auto flex items-center justify-center shadow-inner">
+          <ShieldAlert className="w-8 h-8" />
+        </div>
+        <h3 className="text-lg font-bold text-slate-900">Acceso Restringido</h3>
+        <p className="text-xs text-slate-500">
+          El módulo de Confección solo está disponible para el Administrador.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 md:pb-8 space-y-6">
