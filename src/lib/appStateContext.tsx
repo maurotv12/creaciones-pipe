@@ -12,7 +12,7 @@ interface AppStateContextType {
   loadingInitial: boolean;
   setLoadingInitial: React.Dispatch<React.SetStateAction<boolean>>;
   dbOffline: boolean;
-  refreshGlobalState: (userId?: string) => Promise<void>;
+  refreshGlobalState: (userId?: string, options?: { silent?: boolean }) => Promise<void>;
 }
 
 const AppStateContext = createContext<AppStateContextType | undefined>(undefined);
@@ -26,11 +26,14 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [dbOffline, setDbOffline] = useState(false);
 
   const refreshGlobalState = useCallback(
-    async (userId?: string) => {
+    async (userId?: string, options?: { silent?: boolean }) => {
       const targetUserId = userId || currentUser?.id;
       if (!targetUserId) return;
 
-      setLoadingInitial(true);
+      const isSilent = options?.silent ?? true;
+      if (!isSilent) {
+        setLoadingInitial(true);
+      }
       try {
         setDbOffline(false);
 
@@ -94,7 +97,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           setDbOffline(true);
         }
       } finally {
-        setLoadingInitial(false);
+        if (!isSilent) {
+          setLoadingInitial(false);
+        }
       }
     },
     [currentUser?.id]
@@ -105,7 +110,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const safetyTimeout = setTimeout(() => {
         setLoadingInitial(false);
       }, 2500);
-      refreshGlobalState(currentUser.id);
+      refreshGlobalState(currentUser.id, { silent: false });
       return () => clearTimeout(safetyTimeout);
     } else {
       setSesionActiva(null);

@@ -135,8 +135,11 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
   const [clonarTargetIds, setClonarTargetIds] = useState<string[]>([]);
   const [clonando, setClonando] = useState(false);
 
-  const loadCosteoData = useCallback(async () => {
-    setLoading(true);
+  const loadCosteoData = useCallback(async (options?: { silent?: boolean }) => {
+    const isSilent = options?.silent ?? false;
+    if (!isSilent) {
+      setLoading(true);
+    }
     setTablaFaltante(false);
     try {
       const [insRes, ficRes, lotesCeroRes] = await Promise.all([
@@ -170,7 +173,9 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
     } catch (err) {
       console.error('Error cargando insumos y fichas técnicas:', err);
     } finally {
-      setLoading(false);
+      if (!isSilent) {
+        setLoading(false);
+      }
     }
   }, []);
 
@@ -295,8 +300,12 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       setMargenObjetivo('40');
       setFichaNotas('');
     }
-    setFeedbackMsg(null);
   }, [selectedVariante?.id, fichasByVariante]);
+
+  // Limpiar el aviso de confirmación solo cuando el usuario cambia de talla seleccionada
+  useEffect(() => {
+    setFeedbackMsg(null);
+  }, [selectedVariante?.id]);
 
   // Cálculos en vivo del editor BOM
   const totalesLive = useMemo(() => {
@@ -434,7 +443,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       }
 
       setShowInsumoModal(false);
-      await loadCosteoData();
+      await loadCosteoData({ silent: true });
 
       if (updatedInsumoForSync) {
         const afectadas = fichas.filter((f) =>
@@ -464,7 +473,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       alert('Error eliminando insumo: ' + error.message);
       return;
     }
-    await loadCosteoData();
+    await loadCosteoData({ silent: true });
   };
 
   const openHistorialInsumo = async (ins: Insumo) => {
@@ -578,7 +587,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
         }
       }
 
-      await loadCosteoData();
+      await loadCosteoData({ silent: true });
       onRefreshData?.();
       alert(
         `¡Listo! Se recalcularon ${fichasAfectadas.length} ficha(s) técnica(s) para tus próximos lotes.\n\nLos lotes ya existentes en bodega conservan su costo histórico intacto.`
@@ -774,7 +783,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'No se pudo asignar el costo a los lotes en $0.');
 
-      await loadCosteoData();
+      await loadCosteoData({ silent: true });
       onRefreshData?.();
       setFeedbackMsg({
         type: 'ok',
@@ -795,7 +804,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
     setFeedbackMsg(null);
     try {
       await persistFichaParaVariante(selectedVariante, selectedProducto.id);
-      await loadCosteoData();
+      await loadCosteoData({ silent: true });
       onRefreshData?.();
       const tieneStock = selectedVariante.stock > 0;
       setFeedbackMsg({
@@ -860,7 +869,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
         }
       }
       setShowClonarModal(false);
-      await loadCosteoData();
+      await loadCosteoData({ silent: true });
       onRefreshData?.();
       setFeedbackMsg({
         type: 'ok',
@@ -903,7 +912,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
               <code className="bg-amber-100 px-1.5 py-0.5 rounded font-bold">supabase_schema.sql</code> en el SQL Editor de Supabase y luego haz clic en Recargar.
             </p>
             <button
-              onClick={loadCosteoData}
+              onClick={() => loadCosteoData()}
               className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs"
             >
               <RefreshCw className="w-3.5 h-3.5" />

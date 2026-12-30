@@ -89,8 +89,11 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
     if (data) setColegios(data);
   };
 
-  const loadPedidos = async () => {
-    setLoading(true);
+  const loadPedidos = async (options?: { silent?: boolean }) => {
+    const isSilent = options?.silent ?? false;
+    if (!isSilent) {
+      setLoading(true);
+    }
     try {
       const { data, error } = await supabase
         .from('pedidos_confeccion')
@@ -106,7 +109,9 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
     } catch (err) {
       console.error('Error cargando pedidos:', err);
     } finally {
-      setLoading(false);
+      if (!isSilent) {
+        setLoading(false);
+      }
     }
   };
 
@@ -212,7 +217,7 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
       setAbonoInicial('');
       setFechaEntrega('');
       setNotas('');
-      loadPedidos();
+      loadPedidos({ silent: true });
     } catch (err: any) {
       alert('Error creando pedido: ' + err.message);
     } finally {
@@ -285,7 +290,7 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
 
       setSelectedPedidoForAbono(null);
       setMontoAbono('');
-      loadPedidos();
+      loadPedidos({ silent: true });
     } catch (err: any) {
       alert('Error guardando abono: ' + err.message);
     } finally {
@@ -405,7 +410,7 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
 
       setPedidoParaAnular(null);
       setMotivoAnulacion('');
-      await loadPedidos();
+      await loadPedidos({ silent: true });
     } catch (err: any) {
       alert('Error anulando pedido: ' + err.message);
     } finally {

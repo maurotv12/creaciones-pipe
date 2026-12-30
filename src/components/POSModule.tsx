@@ -280,8 +280,11 @@ export const POSModule: React.FC<POSModuleProps> = ({
     }
   };
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (options?: { silent?: boolean }) => {
+    const isSilent = options?.silent ?? false;
+    if (!isSilent) {
+      setLoading(true);
+    }
     try {
       const localColors = readLocalJson<Record<string, string>>(COLEGIO_COLORS_STORAGE_KEY, {});
       const localOrder = readLocalJson<string[]>(POS_ORDER_STORAGE_KEY, []);
@@ -352,7 +355,9 @@ export const POSModule: React.FC<POSModuleProps> = ({
     } catch (err) {
       console.error('Error cargando catálogo:', err);
     } finally {
-      setLoading(false);
+      if (!isSilent) {
+        setLoading(false);
+      }
     }
   };
 
@@ -774,7 +779,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
       const json = await res.json();
       if (!res.ok || !json.venta) {
         if (res.status === 409) {
-          await loadData();
+          await loadData({ silent: true });
         }
         throw new Error(json.error || 'No se pudo registrar la venta.');
       }
@@ -825,8 +830,8 @@ export const POSModule: React.FC<POSModuleProps> = ({
       setMontoTransferenciaMixto('');
       setShowCobroModal(false);
 
-      // Recargar catálogo actualizado
-      loadData();
+      // Recargar catálogo actualizado en silencio
+      loadData({ silent: true });
     } catch (err: any) {
       console.error('Error procesando venta:', err);
       alert('Hubo un error al registrar la venta: ' + err.message);

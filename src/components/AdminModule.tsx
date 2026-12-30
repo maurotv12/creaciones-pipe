@@ -127,8 +127,11 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
     loadAllAdminData();
   }, [rangoVentas]);
 
-  const loadAllAdminData = async () => {
-    setLoading(true);
+  const loadAllAdminData = async (options?: { silent?: boolean }) => {
+    const isSilent = options?.silent ?? false;
+    if (!isSilent) {
+      setLoading(true);
+    }
     try {
       const desdeIso = getDesdeVentasIso();
       const buildVentasQuery = (withAjustes: boolean) => {
@@ -188,7 +191,40 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
     } catch (err) {
       console.error('Error cargando datos de administración:', err);
     } finally {
-      setLoading(false);
+      if (!isSilent) {
+        setLoading(false);
+      }
+    }
+  };
+
+  // Refresco parcial y silencioso solo del catálogo y fichas (no re-descarga las 5.000 ventas)
+  const refreshCatalogoAdmin = async () => {
+    try {
+      const [colRes, catRes, prodRes, ficRes] = await Promise.all([
+        supabase.from('colegios').select('*').order('nombre'),
+        supabase.from('categorias').select('*').order('nombre'),
+        supabase.from('productos').select('*, colegios(*), categorias(*), variantes(*)').order('nombre'),
+        supabase.from('fichas_tecnicas').select('variante_id, costo_variable_total'),
+      ]);
+
+      if (colRes.data) setColegios(colRes.data);
+      if (catRes.data) setCategorias(catRes.data);
+      if (!ficRes.error && ficRes.data) {
+        const fmap = new Map<string, number>();
+        for (const f of ficRes.data as { variante_id: string; costo_variable_total: number }[]) {
+          fmap.set(f.variante_id, Number(f.costo_variable_total) || 0);
+        }
+        setFichasByVariante(fmap);
+      }
+      if (prodRes.data) {
+        const sorted = (prodRes.data as Producto[]).map((p) => ({
+          ...p,
+          variantes: sortVariantes(p.variantes),
+        }));
+        setProductos(sorted);
+      }
+    } catch (err) {
+      console.error('Error refrescando catálogo admin:', err);
     }
   };
 
@@ -236,7 +272,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       setEditingColegio(null);
       setColegioNombre('');
       setColegioContacto('');
-      loadAllAdminData();
+      await refreshCatalogoAdmin();
     } catch (err: any) {
       if (err?.message?.includes('Failed to fetch') || err?.message?.includes('fetch failed')) {
         alert(
@@ -271,7 +307,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
     try {
       const { error } = await supabase.from('colegios').delete().eq('id', id);
       if (error) throw error;
-      loadAllAdminData();
+      await refreshCatalogoAdmin();
     } catch (err: any) {
       alert('Error eliminando colegio: ' + err.message);
     }
@@ -306,7 +342,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       setEditingCategoria(null);
       setCategoriaNombre('');
       setCategoriaDesc('');
-      loadAllAdminData();
+      await refreshCatalogoAdmin();
     } catch (err: any) {
       alert('Error guardando categoría: ' + err.message);
     }
@@ -317,7 +353,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
     try {
       const { error } = await supabase.from('categorias').delete().eq('id', id);
       if (error) throw error;
-      loadAllAdminData();
+      await refreshCatalogoAdmin();
     } catch (err: any) {
       alert('Error eliminando categoría: ' + err.message);
     }
@@ -1369,8 +1405,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
           productos={productos}
           colegios={colegios}
           onRefreshData={() => {
-            loadAllAdminData();
-            onRefreshData?.();
+            refreshCatalogoAdmin();
           }}
         />
       )}
@@ -1656,8 +1691,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
         categorias={categorias}
         productos={productos}
         onSuccess={() => {
-          loadAllAdminData();
-          if (onRefreshData) onRefreshData();
+          refreshCatalogoAdmin();
         }}
       />
 

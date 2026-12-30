@@ -89,8 +89,11 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
   const [m2Taller, setM2Taller] = useState('');
   const [m2Casa, setM2Casa] = useState('');
 
-  const loadFinanzasData = useCallback(async () => {
-    setLoading(true);
+  const loadFinanzasData = useCallback(async (options?: { silent?: boolean }) => {
+    const isSilent = options?.silent ?? false;
+    if (!isSilent) {
+      setLoading(true);
+    }
     setTablaFaltante(false);
     try {
       const startIso = new Date(anioSeleccionado, 0, 1).toISOString();
@@ -171,7 +174,9 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
     } catch (err) {
       console.error('Error cargando finanzas y rentabilidad:', err);
     } finally {
-      setLoading(false);
+      if (!isSilent) {
+        setLoading(false);
+      }
     }
   }, [anioSeleccionado]);
 
@@ -305,7 +310,7 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
       if (error) throw error;
 
       setShowGastoModal(false);
-      await loadFinanzasData();
+      await loadFinanzasData({ silent: true });
     } catch (err: any) {
       alert('Error guardando gasto fijo: ' + err.message);
     } finally {
@@ -318,13 +323,13 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
       .from('gastos_fijos')
       .update({ activo: !g.activo })
       .eq('id', g.id);
-    if (!error) await loadFinanzasData();
+    if (!error) await loadFinanzasData({ silent: true });
   };
 
   const handleDeleteGasto = async (g: GastoFijo) => {
     if (!confirm(`¿Eliminar el gasto fijo "${g.concepto}"?`)) return;
     const { error } = await supabase.from('gastos_fijos').delete().eq('id', g.id);
-    if (!error) await loadFinanzasData();
+    if (!error) await loadFinanzasData({ silent: true });
   };
 
   const calcModalPreview = calcularGastoFijo({
@@ -350,7 +355,7 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
               <code className="bg-amber-100 px-1.5 py-0.5 rounded font-bold">supabase_schema.sql</code> en el SQL Editor de Supabase y luego recarga.
             </p>
             <button
-              onClick={loadFinanzasData}
+              onClick={() => loadFinanzasData()}
               className="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold text-xs"
             >
               <RefreshCw className="w-3.5 h-3.5" />

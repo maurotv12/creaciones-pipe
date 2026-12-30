@@ -195,6 +195,8 @@ export const InventarioModule: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [showArchived, setShowArchived] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [adjustingVarianteId, setAdjustingVarianteId] = useState<string | null>(null);
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [highlightedVarianteId, setHighlightedVarianteId] = useState<string | null>(null);
   const [fichasByVariante, setFichasByVariante] = useState<Map<string, FichaTecnica>>(new Map());
@@ -354,8 +356,13 @@ export const InventarioModule: React.FC = () => {
     }
   }, [isAdmin]);
 
-  const loadAll = async () => {
-    setLoading(true);
+  const loadAll = async (options?: { silent?: boolean }) => {
+    const isSilent = options?.silent ?? false;
+    if (isSilent) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
     try {
       const [colRes, catRes, prodRes, lotesRes] = await Promise.all([
         supabase.from('colegios').select('*').order('nombre'),
@@ -419,7 +426,11 @@ export const InventarioModule: React.FC = () => {
     } catch (err) {
       console.error('Error al cargar inventario:', err);
     } finally {
-      setLoading(false);
+      if (isSilent) {
+        setRefreshing(false);
+      } else {
+        setLoading(false);
+      }
     }
   };
 
@@ -484,7 +495,7 @@ export const InventarioModule: React.FC = () => {
         throw new Error(json.error || 'No se pudo reingresar la prenda arreglada.');
       }
 
-      await Promise.all([loadRevision(), loadAll()]);
+      await Promise.all([loadRevision(), loadAll({ silent: true })]);
     } catch (err: any) {
       alert('Error al reingresar prenda arreglada: ' + err.message);
     } finally {
@@ -573,7 +584,9 @@ export const InventarioModule: React.FC = () => {
       return;
     }
     if (nuevoStock < 0 || nuevoStock === variante.stock) return;
+    if (adjustingVarianteId === variante.id) return;
 
+    setAdjustingVarianteId(variante.id);
     try {
       const delta = nuevoStock - variante.stock;
       const res = await fetch('/api/inventario/lotes', {
@@ -590,9 +603,11 @@ export const InventarioModule: React.FC = () => {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'No se pudo ajustar el stock.');
 
-      await loadAll();
+      await loadAll({ silent: true });
     } catch (err: any) {
       alert('Error ajustando stock: ' + err.message);
+    } finally {
+      setAdjustingVarianteId(null);
     }
   };
 
@@ -663,7 +678,7 @@ export const InventarioModule: React.FC = () => {
         setStockCantidadInput('');
         setStockCostoLote('');
         setStockMotivo('');
-        await loadAll();
+        await loadAll({ silent: true });
         if (creados.length > 0) {
           setLotesCreadosModal(creados);
         }
@@ -686,7 +701,7 @@ export const InventarioModule: React.FC = () => {
         setStockCantidadInput('');
         setStockCostoLote('');
         setStockMotivo('');
-        await loadAll();
+        await loadAll({ silent: true });
       }
     } catch (err: any) {
       alert('Error actualizando stock: ' + err.message);
@@ -737,7 +752,7 @@ export const InventarioModule: React.FC = () => {
 
       setEditingProducto(null);
       setConfirmCambioColegio(false);
-      await loadAll();
+      await loadAll({ silent: true });
     } catch (err: any) {
       alert('Error actualizando prenda: ' + err.message);
     } finally {
@@ -889,7 +904,7 @@ export const InventarioModule: React.FC = () => {
 
       setSelectedLoteDetalle(null);
       setEditingTallaTarget(null);
-      await loadAll();
+      await loadAll({ silent: true });
       alert(
         `Costo histórico (${formatCurrency(params.costoUnitario)}) asignado correctamente a ${json.updatedCount || 1} lote(s) que estaban en $0.`
       );
@@ -1060,7 +1075,7 @@ export const InventarioModule: React.FC = () => {
       setAuthorizedAdminName(null);
       setProdNombre('');
       setProdDescripcion('');
-      await loadAll();
+      await loadAll({ silent: true });
       if (createdLotesForQr.length > 0) {
         setLotesCreadosModal(createdLotesForQr);
       }
@@ -1156,7 +1171,7 @@ export const InventarioModule: React.FC = () => {
       setNuevaTallaCosto('');
       setNuevaTallaStock('5');
       setNuevaTallaMinimo('2');
-      await loadAll();
+      await loadAll({ silent: true });
       if (createdForQr.length > 0) {
         setLotesCreadosModal(createdForQr);
       }
@@ -1271,7 +1286,7 @@ export const InventarioModule: React.FC = () => {
       });
 
       setLoteProducto(null);
-      await loadAll();
+      await loadAll({ silent: true });
       if (creados.length > 0) {
         setLotesCreadosModal(creados);
       }
@@ -1432,9 +1447,14 @@ export const InventarioModule: React.FC = () => {
       {/* Encabezado y Botones de Acción */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-3xl border border-slate-200 shadow-sm">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+          <h2 className="text-xl font-bold text-slate-900 flex items-center gap-2 flex-wrap">
             <Package className="w-6 h-6 text-blue-600" />
             <span>Inventario de Uniformes</span>
+            {refreshing && (
+              <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-full animate-pulse">
+                Sincronizando...
+              </span>
+            )}
           </h2>
           <p className="text-xs text-slate-500 mt-1">
             {isAdmin
@@ -1834,15 +1854,17 @@ export const InventarioModule: React.FC = () => {
                               <td className="py-2 px-3 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1">
                                   <button
+                                    disabled={adjustingVarianteId === v.id}
                                     onClick={() => handleAjustarStock(prod, v, v.stock - 1)}
-                                    className="w-6 h-6 rounded-md bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 flex items-center justify-center active:scale-90"
+                                    className="w-6 h-6 rounded-md bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 flex items-center justify-center active:scale-90 disabled:opacity-40 disabled:cursor-wait"
                                     title="Restar 1"
                                   >
                                     -
                                   </button>
                                   <button
+                                    disabled={adjustingVarianteId === v.id}
                                     onClick={() => handleAjustarStock(prod, v, v.stock + 1)}
-                                    className="w-6 h-6 rounded-md bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 flex items-center justify-center active:scale-90"
+                                    className="w-6 h-6 rounded-md bg-white border border-slate-200 text-slate-600 font-bold hover:bg-slate-100 flex items-center justify-center active:scale-90 disabled:opacity-40 disabled:cursor-wait"
                                     title="Sumar 1"
                                   >
                                     +

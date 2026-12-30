@@ -105,8 +105,11 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
     loadVentas();
   }, [presetFecha, fechaDesde, fechaHasta]);
 
-  const loadVentas = async () => {
-    setLoading(true);
+  const loadVentas = async (options?: { silent?: boolean }) => {
+    const isSilent = options?.silent ?? false;
+    if (!isSilent) {
+      setLoading(true);
+    }
     try {
       const { from, to } = getDateRangeIso();
 
@@ -156,7 +159,9 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
     } catch (err) {
       console.error('Error cargando ventas:', err);
     } finally {
-      setLoading(false);
+      if (!isSilent) {
+        setLoading(false);
+      }
     }
   };
 
@@ -368,7 +373,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
 
       if (ventaError || !anuladaRow) {
         alert('No se pudo anular: es posible que esta venta ya haya sido anulada desde otro dispositivo.');
-        loadVentas();
+        loadVentas({ silent: true });
         setVentaParaAnular(null);
         return;
       }
@@ -405,7 +410,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
 
       setVentaParaAnular(null);
       setMotivoAnulacion('');
-      loadVentas();
+      loadVentas({ silent: true });
       if (onRefreshData) onRefreshData();
       alert(
         condicionAnulacion === 'buen_estado'
@@ -526,7 +531,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
           )}
 
           <button
-            onClick={loadVentas}
+            onClick={() => loadVentas()}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-700 rounded-xl text-xs font-bold transition-all"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -1341,7 +1346,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
           onClose={() => setVentaParaAjuste(null)}
           onSuccess={(_nota, ticketAjuste) => {
             setVentaParaAjuste(null);
-            loadVentas();
+            loadVentas({ silent: true });
             if (onRefreshData) onRefreshData();
             if (ticketAjuste) {
               setTicketParaImprimir(ticketAjuste);
