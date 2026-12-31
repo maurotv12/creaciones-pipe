@@ -74,7 +74,7 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
   const [pedidosAnio, setPedidosAnio] = useState<PedidoConfeccion[]>([]);
   const [movimientosCajaAnio, setMovimientosCajaAnio] = useState<MovimientoCaja[]>([]);
   const [prendasPerdidaAnio, setPrendasPerdidaAnio] = useState<PrendaRevision[]>([]);
-  const [lotesSinCosto, setLotesSinCosto] = useState<LoteInventario[]>([]);
+  const [lotesActivos, setLotesActivos] = useState<LoteInventario[]>([]);
 
   // Simulador de Sueldo del Dueño y Punto de Equilibrio en Pesos
   const [sueldoDuenoSim, setSueldoDuenoSim] = useState<string>('0');
@@ -87,6 +87,8 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
   const pedidosSinCostoRef = useRef<HTMLDivElement | null>(null);
 
   // Filtros y controles de la Matriz Maestra
+  const [vistaMatriz, setVistaMatriz] = useState<'lotes' | 'reposicion'>('lotes');
+  const [incluirSinStock, setIncluirSinStock] = useState<boolean>(false);
   const [filtroColegio, setFiltroColegio] = useState<string>('todos');
   const [filtroOrigen, setFiltroOrigen] = useState<'todos' | 'confeccion_propia' | 'reventa'>('todos');
   const [searchMatriz, setSearchMatriz] = useState<string>('');
@@ -132,7 +134,7 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
           pedidosRes,
           movCajaRes,
           perdidasRes,
-          lotesCeroRes,
+          lotesRes,
         ] = await Promise.all([
           supabase.from('colegios').select('*').order('nombre'),
           supabase
@@ -168,9 +170,10 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
             .limit(2000),
           supabase
             .from('lotes_inventario')
-            .select('id, variante_id, codigo_lote, cantidad_disponible, costo_unitario')
+            .select('*')
             .gt('cantidad_disponible', 0)
-            .eq('costo_unitario', 0),
+            .order('created_at', { ascending: true })
+            .limit(5000),
         ]);
 
         if (colRes.data) setColegios(colRes.data as Colegio[]);
@@ -203,9 +206,9 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
         setPrendasPerdidaAnio(
           !perdidasRes.error && perdidasRes.data ? (perdidasRes.data as PrendaRevision[]) : []
         );
-        setLotesSinCosto(
-          !lotesCeroRes.error && lotesCeroRes.data && !isMissingTableError(lotesCeroRes.error)
-            ? (lotesCeroRes.data as LoteInventario[])
+        setLotesActivos(
+          !lotesRes.error && lotesRes.data && !isMissingTableError(lotesRes.error)
+            ? (lotesRes.data as LoteInventario[])
             : []
         );
       } catch (err) {
@@ -231,6 +234,20 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
     }
     return map;
   }, [fichas]);
+
+  const lotesByVariante = useMemo(() => {
+    const map = new Map<string, LoteInventario[]>();
+    for (const l of lotesActivos) {
+      const list = map.get(l.variante_id) || [];
+      list.push(l);
+      map.set(l.variante_id, list);
+    }
+    return map;
+  }, [lotesActivos]);
+
+  const lotesSinCosto = useMemo(() => {
+    return lotesActivos.filter((l) => (Number(l.costo_unitario) || 0) <= 0);
+  }, [lotesActivos]);
 
   const analisis = useMemo(() => {
     return calcularRentabilidadAnual({
@@ -291,19 +308,24 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
   };
 
   // Matriz Maestra de Costeo basada en Margen de Contribución real vs. Meta
-  // (Sin cuota fija plana por unidad, sin reparto circular por precio, sin minutos;
-  // simulación opcional de CIF de taller proporcional a MOD a destajo SOLO para confección propia)
+  // Modo 'lotes': una fila por cada lote activo en bodega usando el costo histórico congelado del lote
+  // Modo 'reposicion': una fila por variante usando la Ficha Técnica vigente (costo de reposición HOY)
   const { matrizFilas, tallasSinFichaCount, alertasMargenCount, margenPromedioCatalogoPct } = useMemo(() => {
     const metaRevNum = Math.max(5, parseFloat(metaReventaPct) || 40);
     const tasaCifNum = Math.max(0, parseFloat(tasaCifModPct) || 0);
 
-    const filas: {
+    type MatrizFila = {
+      rowKey: string;
       producto: Producto;
       variante: Variante;
+      lote: LoteInventario | null;
+      esPrimeroFifo: boolean;
+      stockFila: number;
       esReventa: boolean;
       tieneFicha: boolean;
       cvu: number;
-      fuenteCvu: 'ficha' | 'bodega' | 'sin_costo';
+      costoFichaHoy: number;
+      fuenteCvu: 'lote' | 'ficha' | 'bodega' | 'sin_costo';
       modUnit: number;
       margenContribucionUnit: number;
       margenContribucionPct: number;
@@ -311,12 +333,74 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
       cifTallerSim: number;
       costoProdSim: number;
       estado: 'optimo' | 'bajo_meta' | 'bajo_costo' | 'sin_costo';
-    }[] = [];
+    };
+
+    const filas: MatrizFila[] = [];
 
     let sinFicha = 0;
     let alertas = 0;
-    let sumaMargenesPct = 0;
-    let conteoMargenes = 0;
+    let sumaMargenesPctSimple = 0;
+    let conteoMargenesSimple = 0;
+    let sumaMargenesPonderado = 0;
+    let pesoStockMargenes = 0;
+
+    const pushFila = (params: {
+      rowKey: string;
+      producto: Producto;
+      variante: Variante;
+      lote: LoteInventario | null;
+      esPrimeroFifo: boolean;
+      stockFila: number;
+      esReventa: boolean;
+      tieneFicha: boolean;
+      cvu: number;
+      costoFichaHoy: number;
+      fuenteCvu: 'lote' | 'ficha' | 'bodega' | 'sin_costo';
+      modUnit: number;
+      metaMargenPct: number;
+    }) => {
+      const precio = Number(params.variante.precio) || 0;
+      const mcu = params.cvu > 0 ? precio - params.cvu : 0;
+      const mcuPct = params.cvu > 0 && precio > 0 ? Math.round((mcu / precio) * 100) : 0;
+
+      if (params.cvu > 0 && precio > 0) {
+        const pctExacto = (mcu / precio) * 100;
+        sumaMargenesPctSimple += pctExacto;
+        conteoMargenesSimple += 1;
+        if (params.stockFila > 0) {
+          sumaMargenesPonderado += pctExacto * params.stockFila;
+          pesoStockMargenes += params.stockFila;
+        }
+      }
+
+      const cifTallerSim =
+        !params.esReventa && params.modUnit > 0
+          ? Math.round(params.modUnit * (tasaCifNum / 100))
+          : 0;
+      const costoProdSim = params.cvu > 0 ? params.cvu + cifTallerSim : 0;
+
+      let estado: 'optimo' | 'bajo_meta' | 'bajo_costo' | 'sin_costo' = 'sin_costo';
+      if (params.cvu <= 0) {
+        estado = 'sin_costo';
+      } else if (mcu <= 0) {
+        estado = 'bajo_costo';
+        alertas += 1;
+      } else if (mcuPct < params.metaMargenPct) {
+        estado = 'bajo_meta';
+        alertas += 1;
+      } else {
+        estado = 'optimo';
+      }
+
+      filas.push({
+        ...params,
+        margenContribucionUnit: mcu,
+        margenContribucionPct: mcuPct,
+        cifTallerSim,
+        costoProdSim,
+        estado,
+      });
+    };
 
     for (const p of productos) {
       if (p.activo === false) continue;
@@ -326,63 +410,101 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
         const tieneFicha = Boolean(ficha);
         if (!esReventa && !tieneFicha) sinFicha += 1;
 
-        const costoFicha = Number(ficha?.costo_variable_total) || 0;
+        const costoFichaHoy = Number(ficha?.costo_variable_total) || 0;
         const costoBodega = Number(v.costo_unitario) || 0;
-        const cvu = costoFicha > 0 ? costoFicha : costoBodega;
-        const fuenteCvu: 'ficha' | 'bodega' | 'sin_costo' =
-          costoFicha > 0 ? 'ficha' : costoBodega > 0 ? 'bodega' : 'sin_costo';
 
-        const modUnit = !esReventa ? Number(ficha?.costo_mano_obra) || 0 : 0;
-        const precio = Number(v.precio) || 0;
-        const mcu = cvu > 0 ? precio - cvu : 0;
-        const mcuPct = cvu > 0 && precio > 0 ? Math.round((mcu / precio) * 100) : 0;
+        if (vistaMatriz === 'lotes') {
+          const lotesVar = lotesByVariante.get(v.id) || [];
+          if (lotesVar.length > 0) {
+            lotesVar.forEach((lote, idx) => {
+              const cvuLote = Number(lote.costo_unitario) || 0;
+              const snap = (lote.ficha_snapshot || null) as Record<string, any> | null;
+              const modLote = !esReventa
+                ? Number(snap?.costo_mano_obra) || Number(ficha?.costo_mano_obra) || 0
+                : 0;
+              const metaLote = !esReventa
+                ? Number(snap?.margen_objetivo_pct) || Number(ficha?.margen_objetivo_pct) || 40
+                : metaRevNum;
 
-        if (cvu > 0 && precio > 0) {
-          sumaMargenesPct += (mcu / precio) * 100;
-          conteoMargenes += 1;
-        }
-
-        const metaMargenPct = !esReventa
-          ? Number(ficha?.margen_objetivo_pct) || 40
-          : metaRevNum;
-
-        const cifTallerSim =
-          !esReventa && modUnit > 0 ? Math.round(modUnit * (tasaCifNum / 100)) : 0;
-        const costoProdSim = cvu > 0 ? cvu + cifTallerSim : 0;
-
-        let estado: 'optimo' | 'bajo_meta' | 'bajo_costo' | 'sin_costo' = 'sin_costo';
-        if (cvu <= 0) {
-          estado = 'sin_costo';
-        } else if (mcu <= 0) {
-          estado = 'bajo_costo';
-          alertas += 1;
-        } else if (mcuPct < metaMargenPct) {
-          estado = 'bajo_meta';
-          alertas += 1;
+              pushFila({
+                rowKey: lote.id,
+                producto: p,
+                variante: v,
+                lote,
+                esPrimeroFifo: lotesVar.length > 1 && idx === 0,
+                stockFila: Number(lote.cantidad_disponible) || 0,
+                esReventa,
+                tieneFicha,
+                cvu: cvuLote,
+                costoFichaHoy,
+                fuenteCvu: cvuLote > 0 ? 'lote' : 'sin_costo',
+                modUnit: modLote,
+                metaMargenPct: metaLote,
+              });
+            });
+          } else if ((Number(v.stock) || 0) > 0) {
+            // Stock heredado sin lote creado
+            pushFila({
+              rowKey: v.id,
+              producto: p,
+              variante: v,
+              lote: null,
+              esPrimeroFifo: false,
+              stockFila: Number(v.stock) || 0,
+              esReventa,
+              tieneFicha,
+              cvu: costoBodega,
+              costoFichaHoy,
+              fuenteCvu: costoBodega > 0 ? 'bodega' : 'sin_costo',
+              modUnit: !esReventa ? Number(ficha?.costo_mano_obra) || 0 : 0,
+              metaMargenPct: !esReventa ? Number(ficha?.margen_objetivo_pct) || 40 : metaRevNum,
+            });
+          } else if (incluirSinStock) {
+            const cvuRef = costoFichaHoy > 0 ? costoFichaHoy : costoBodega;
+            pushFila({
+              rowKey: v.id,
+              producto: p,
+              variante: v,
+              lote: null,
+              esPrimeroFifo: false,
+              stockFila: 0,
+              esReventa,
+              tieneFicha,
+              cvu: cvuRef,
+              costoFichaHoy,
+              fuenteCvu: costoFichaHoy > 0 ? 'ficha' : costoBodega > 0 ? 'bodega' : 'sin_costo',
+              modUnit: !esReventa ? Number(ficha?.costo_mano_obra) || 0 : 0,
+              metaMargenPct: !esReventa ? Number(ficha?.margen_objetivo_pct) || 40 : metaRevNum,
+            });
+          }
         } else {
-          estado = 'optimo';
+          // Modo Reposición HOY (Ficha técnica vigente)
+          const cvu = costoFichaHoy > 0 ? costoFichaHoy : costoBodega;
+          pushFila({
+            rowKey: v.id,
+            producto: p,
+            variante: v,
+            lote: null,
+            esPrimeroFifo: false,
+            stockFila: Number(v.stock) || 0,
+            esReventa,
+            tieneFicha,
+            cvu,
+            costoFichaHoy,
+            fuenteCvu: costoFichaHoy > 0 ? 'ficha' : costoBodega > 0 ? 'bodega' : 'sin_costo',
+            modUnit: !esReventa ? Number(ficha?.costo_mano_obra) || 0 : 0,
+            metaMargenPct: !esReventa ? Number(ficha?.margen_objetivo_pct) || 40 : metaRevNum,
+          });
         }
-
-        filas.push({
-          producto: p,
-          variante: v,
-          esReventa,
-          tieneFicha,
-          cvu,
-          fuenteCvu,
-          modUnit,
-          margenContribucionUnit: mcu,
-          margenContribucionPct: mcuPct,
-          metaMargenPct,
-          cifTallerSim,
-          costoProdSim,
-          estado,
-        });
       }
     }
 
     const avgCatalogo =
-      conteoMargenes > 0 ? Math.round((sumaMargenesPct / conteoMargenes) * 10) / 10 : 0;
+      vistaMatriz === 'lotes' && pesoStockMargenes > 0
+        ? Math.round((sumaMargenesPonderado / pesoStockMargenes) * 10) / 10
+        : conteoMargenesSimple > 0
+        ? Math.round((sumaMargenesPctSimple / conteoMargenesSimple) * 10) / 10
+        : 0;
 
     return {
       matrizFilas: filas,
@@ -390,7 +512,15 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
       alertasMargenCount: alertas,
       margenPromedioCatalogoPct: avgCatalogo,
     };
-  }, [productos, fichasMap, metaReventaPct, tasaCifModPct]);
+  }, [
+    productos,
+    fichasMap,
+    lotesByVariante,
+    vistaMatriz,
+    incluirSinStock,
+    metaReventaPct,
+    tasaCifModPct,
+  ]);
 
   // Margen base (%) para Punto de Equilibrio en Pesos
   const { margenBasePct, margenBaseLabel } = useMemo(() => {
@@ -458,12 +588,29 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
         const match =
           f.producto.nombre.toLowerCase().includes(q) ||
           (f.producto.colegios?.nombre || '').toLowerCase().includes(q) ||
-          f.variante.talla.toLowerCase().includes(q);
+          f.variante.talla.toLowerCase().includes(q) ||
+          (f.lote?.codigo_lote || '').toLowerCase().includes(q);
         if (!match) return false;
       }
       return true;
     });
   }, [matrizFilas, filtroColegio, filtroOrigen, soloAlertas, searchMatriz]);
+
+  const resumenMatrizFiltrada = useMemo(() => {
+    let unidades = 0;
+    let valorCosto = 0;
+    let valorVitrina = 0;
+    for (const f of matrizFiltrada) {
+      unidades += f.stockFila;
+      valorCosto += f.stockFila * f.cvu;
+      valorVitrina += f.stockFila * (Number(f.variante.precio) || 0);
+    }
+    return {
+      unidades,
+      valorCosto: Math.round(valorCosto),
+      valorVitrina: Math.round(valorVitrina),
+    };
+  }, [matrizFiltrada]);
 
   // Datos para la barra visual de estructura de costos
   const estructuraCostos = useMemo(() => {
@@ -489,13 +636,16 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
   }, [analisis]);
 
   const handleExportarMatriz = () => {
+    const isLotes = vistaMatriz === 'lotes';
     const headers = [
       'Colegio',
       'Prenda',
       'Talla',
+      ...(isLotes ? ['Lote', 'Anio Lote', 'Stock'] : []),
       'Origen',
       'Precio POS',
-      'CVU',
+      isLotes ? 'CVU Real' : 'CVU Reposicion',
+      ...(isLotes ? ['Costo Ficha Hoy'] : []),
       'Fuente CVU',
       'MOD Destajo',
       'Margen Contribucion ($)',
@@ -506,16 +656,26 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
     ];
 
     exportToCsv(
-      `matriz_costos_${anioSeleccionado}_${new Date().toISOString().slice(0, 10)}`,
+      `matriz_costos_${isLotes ? 'lotes' : 'reposicion'}_${anioSeleccionado}_${new Date().toISOString().slice(0, 10)}`,
       headers,
       matrizFiltrada.map((f) => [
         f.producto.colegios?.nombre || 'General',
         f.producto.nombre,
         f.variante.talla,
+        ...(isLotes
+          ? [f.lote?.codigo_lote || 'Sin lote', f.lote?.anio_lote || '', f.stockFila]
+          : []),
         f.esReventa ? 'Reventa' : 'Confección Propia',
         f.variante.precio,
         f.cvu,
-        f.fuenteCvu === 'ficha' ? 'Ficha BOM' : f.fuenteCvu === 'bodega' ? 'Costo Bodega' : 'Sin costo',
+        ...(isLotes ? [f.esReventa ? '' : f.costoFichaHoy || 0] : []),
+        f.fuenteCvu === 'lote'
+          ? `Lote ${f.lote?.codigo_lote || ''}`
+          : f.fuenteCvu === 'ficha'
+          ? 'Ficha BOM'
+          : f.fuenteCvu === 'bodega'
+          ? 'Costo Bodega'
+          : 'Sin costo',
         f.modUnit,
         f.margenContribucionUnit,
         f.margenContribucionPct,
@@ -1152,24 +1312,53 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
                 ref={matrizRef}
                 className="bg-white p-5 rounded-3xl border border-slate-200 shadow-sm space-y-4"
               >
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-black text-slate-900">
                       Matriz Maestra de Costeo por Prenda y Talla (Margen de Contribución Real)
                     </h3>
                     <p className="text-[11px] text-slate-500">
-                      Confección propia se evalúa contra el margen objetivo de su Ficha Técnica; Reventa (ej. medias) contra el umbral configurable sin cargar costos de taller.
+                      {vistaMatriz === 'lotes'
+                        ? 'Mostrando el CVU histórico congelado de cada lote activo en bodega (orden FIFO). Confección propia se compara contra su ficha; Reventa no carga costos de taller.'
+                        : 'Mostrando el costo de reposición HOY según la Ficha Técnica vigente (para proyectar precios y próximos lotes). Reventa usa costo de bodega.'}
                     </p>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={handleExportarMatriz}
-                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold self-start sm:self-auto"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Exportar Matriz (CSV)</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+                    <div className="flex items-center bg-slate-100 p-1 rounded-xl border border-slate-200">
+                      <button
+                        type="button"
+                        onClick={() => setVistaMatriz('lotes')}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${
+                          vistaMatriz === 'lotes'
+                            ? 'bg-white text-indigo-700 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Por Lotes en Bodega ({lotesActivos.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVistaMatriz('reposicion')}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-all whitespace-nowrap ${
+                          vistaMatriz === 'reposicion'
+                            ? 'bg-white text-indigo-700 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        Reposición HOY (Ficha)
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleExportarMatriz}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 text-xs font-bold"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Exportar CSV</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Filtros */}
@@ -1203,7 +1392,7 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
                       type="text"
                       value={searchMatriz}
                       onChange={(e) => setSearchMatriz(e.target.value)}
-                      placeholder="Buscar prenda o talla..."
+                      placeholder="Buscar prenda, talla o lote..."
                       className="w-full pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900"
                     />
                   </div>
@@ -1221,48 +1410,85 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
                   </button>
                 </div>
 
-                {/* Controles de Meta Reventa + Simulación opcional CIF Taller s/MOD */}
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
-                    <label className="font-bold text-slate-700">Meta margen Reventa:</label>
-                    <input
-                      type="number"
-                      min="5"
-                      max="90"
-                      value={metaReventaPct}
-                      onChange={(e) => setMetaReventaPct(e.target.value)}
-                      className="w-16 px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-black text-slate-900 text-center"
-                    />
-                    <span className="text-slate-500">%</span>
+                {/* Controles de Meta Reventa + Simulación opcional CIF Taller s/MOD + Resumen Lotes */}
+                <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5 text-xs">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
+                      <label className="font-bold text-slate-700">Meta margen Reventa:</label>
+                      <input
+                        type="number"
+                        min="5"
+                        max="90"
+                        value={metaReventaPct}
+                        onChange={(e) => setMetaReventaPct(e.target.value)}
+                        className="w-16 px-2 py-1 bg-white border border-slate-300 rounded-lg text-xs font-black text-slate-900 text-center"
+                      />
+                      <span className="text-slate-500">%</span>
+
+                      {vistaMatriz === 'lotes' && (
+                        <label className="ml-2 inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={incluirSinStock}
+                            onChange={(e) => setIncluirSinStock(e.target.checked)}
+                            className="rounded text-indigo-600"
+                          />
+                          <span>Incluir tallas sin stock (0 und.)</span>
+                        </label>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3 flex-wrap">
+                      <label className="inline-flex items-center gap-2 font-bold text-indigo-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={simularCifMod}
+                          onChange={(e) => setSimularCifMod(e.target.checked)}
+                          className="rounded text-indigo-600"
+                        />
+                        <span>Simular CIF Taller s/MOD (solo Confección)</span>
+                      </label>
+                      {simularCifMod && (
+                        <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-indigo-200">
+                          <span className="text-[11px] font-semibold text-indigo-800">Tasa sobre MOD:</span>
+                          <input
+                            type="number"
+                            min="0"
+                            max="300"
+                            step="5"
+                            value={tasaCifModPct}
+                            onChange={(e) => setTasaCifModPct(e.target.value)}
+                            className="w-16 px-1.5 py-0.5 border border-indigo-200 rounded text-xs font-black text-slate-900 text-center"
+                          />
+                          <span className="text-[11px] font-bold text-indigo-800">%</span>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <label className="inline-flex items-center gap-2 font-bold text-indigo-900 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={simularCifMod}
-                        onChange={(e) => setSimularCifMod(e.target.checked)}
-                        className="rounded text-indigo-600"
-                      />
-                      <span>Simular CIF Taller s/MOD (solo Confección)</span>
-                    </label>
-                    {simularCifMod && (
-                      <div className="flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-lg border border-indigo-200">
-                        <span className="text-[11px] font-semibold text-indigo-800">Tasa sobre MOD:</span>
-                        <input
-                          type="number"
-                          min="0"
-                          max="300"
-                          step="5"
-                          value={tasaCifModPct}
-                          onChange={(e) => setTasaCifModPct(e.target.value)}
-                          className="w-16 px-1.5 py-0.5 border border-indigo-200 rounded text-xs font-black text-slate-900 text-center"
-                        />
-                        <span className="text-[11px] font-bold text-indigo-800">%</span>
-                      </div>
-                    )}
-                  </div>
+                  {vistaMatriz === 'lotes' && (
+                    <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-600">
+                      <span>
+                        Filas mostradas: <strong className="text-slate-900">{matrizFiltrada.length}</strong>
+                      </span>
+                      <span>
+                        Unidades: <strong className="text-slate-900">{resumenMatrizFiltrada.unidades}</strong>
+                      </span>
+                      <span>
+                        Costo real bodega:{' '}
+                        <strong className="text-indigo-800">
+                          {formatCurrency(resumenMatrizFiltrada.valorCosto)}
+                        </strong>
+                      </span>
+                      <span>
+                        Valor en vitrina:{' '}
+                        <strong className="text-emerald-700">
+                          {formatCurrency(resumenMatrizFiltrada.valorVitrina)}
+                        </strong>
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Tabla */}
@@ -1271,9 +1497,14 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
                     <thead className="bg-slate-50 text-slate-500 text-[10px] font-bold uppercase sticky top-0 z-10">
                       <tr>
                         <th className="py-2.5 px-3">Prenda / Colegio / Talla</th>
+                        {vistaMatriz === 'lotes' && (
+                          <th className="py-2.5 px-3">Lote / Stock</th>
+                        )}
                         <th className="py-2.5 px-3 text-center">Origen</th>
                         <th className="py-2.5 px-3 text-right">Precio POS</th>
-                        <th className="py-2.5 px-3 text-right">CVU</th>
+                        <th className="py-2.5 px-3 text-right">
+                          {vistaMatriz === 'lotes' ? 'CVU Real' : 'CVU HOY'}
+                        </th>
                         <th className="py-2.5 px-3 text-right">MOD (Destajo)</th>
                         <th className="py-2.5 px-3 text-right">Margen Contrib.</th>
                         <th className="py-2.5 px-3 text-center">Meta</th>
@@ -1289,124 +1520,194 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
                     <tbody className="divide-y divide-slate-100">
                       {matrizFiltrada.length === 0 ? (
                         <tr>
-                          <td colSpan={simularCifMod ? 10 : 8} className="py-8 text-center text-slate-500">
-                            No hay prendas/tallas que coincidan con los filtros seleccionados.
+                          <td
+                            colSpan={
+                              (vistaMatriz === 'lotes' ? 9 : 8) + (simularCifMod ? 2 : 0)
+                            }
+                            className="py-8 text-center text-slate-500"
+                          >
+                            No hay prendas/lotes que coincidan con los filtros seleccionados.
                           </td>
                         </tr>
                       ) : (
-                        matrizFiltrada.map((f) => (
-                          <tr key={f.variante.id} className="hover:bg-slate-50">
-                            <td className="py-2.5 px-3">
-                              <div className="font-bold text-slate-900">{f.producto.nombre}</div>
-                              <div className="text-[10px] text-slate-500">
-                                {f.producto.colegios?.nombre || 'General'} ·{' '}
-                                <strong className="text-slate-700">{f.variante.talla}</strong>
-                              </div>
-                            </td>
-                            <td className="py-2.5 px-3 text-center">
-                              <span
-                                className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase ${
-                                  f.esReventa
-                                    ? 'bg-purple-50 text-purple-700'
-                                    : 'bg-indigo-50 text-indigo-700'
-                                }`}
-                              >
-                                {f.esReventa ? 'Reventa' : 'Confección'}
-                              </span>
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-bold text-slate-900 whitespace-nowrap">
-                              {formatCurrency(f.variante.precio)}
-                            </td>
-                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                              {f.cvu > 0 ? (
-                                <div>
-                                  <span className="font-semibold text-slate-800">
-                                    {formatCurrency(f.cvu)}
-                                  </span>
-                                  <span className="block text-[9px] font-bold text-slate-400 uppercase">
-                                    {f.fuenteCvu === 'ficha' ? 'Ficha BOM' : 'Bodega'}
-                                  </span>
+                        matrizFiltrada.map((f) => {
+                          const difiereDeFicha =
+                            vistaMatriz === 'lotes' &&
+                            !f.esReventa &&
+                            f.costoFichaHoy > 0 &&
+                            Math.abs(f.costoFichaHoy - f.cvu) > 1;
+
+                          return (
+                            <tr key={f.rowKey} className="hover:bg-slate-50">
+                              <td className="py-2.5 px-3">
+                                <div className="font-bold text-slate-900">{f.producto.nombre}</div>
+                                <div className="text-[10px] text-slate-500">
+                                  {f.producto.colegios?.nombre || 'General'} ·{' '}
+                                  <strong className="text-slate-700">{f.variante.talla}</strong>
                                 </div>
-                              ) : (
-                                <span className="text-slate-400 italic">$ 0</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                              {f.esReventa ? (
-                                <span className="text-slate-400 text-[11px]">N/A</span>
-                              ) : f.modUnit > 0 ? (
-                                <span className="font-semibold text-slate-700">
-                                  {formatCurrency(f.modUnit)}
-                                </span>
-                              ) : (
-                                <span className="text-slate-400">—</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                              {f.cvu > 0 ? (
-                                <span
-                                  className={`font-black ${
-                                    f.estado === 'optimo'
-                                      ? 'text-emerald-700'
-                                      : f.estado === 'bajo_meta'
-                                      ? 'text-amber-700'
-                                      : 'text-rose-600'
-                                  }`}
-                                >
-                                  {formatCurrency(f.margenContribucionUnit)}{' '}
-                                  <span className="text-[10px]">({f.margenContribucionPct}%)</span>
-                                </span>
-                              ) : (
-                                <span className="text-slate-400">—</span>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[10px]">
-                                {f.metaMargenPct}%
-                              </span>
-                            </td>
-                            {simularCifMod && (
-                              <>
-                                <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                                  {f.esReventa ? (
-                                    <span className="text-slate-400 text-[11px]">$ 0 (Reventa)</span>
-                                  ) : f.modUnit > 0 ? (
-                                    <span className="font-semibold text-indigo-700">
-                                      {formatCurrency(f.cifTallerSim)}
-                                    </span>
+                              </td>
+                              {vistaMatriz === 'lotes' && (
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  {f.lote ? (
+                                    <div className="space-y-0.5">
+                                      <div className="flex items-center gap-1">
+                                        <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px] font-bold">
+                                          {f.lote.codigo_lote}
+                                        </span>
+                                        {f.esPrimeroFifo && (
+                                          <span className="px-1 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 text-[8px] font-black uppercase">
+                                            FIFO
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[10px] text-slate-500">
+                                        <strong className="text-slate-800">
+                                          {f.stockFila} und.
+                                        </strong>{' '}
+                                        · {f.lote.anio_lote} ({f.lote.origen})
+                                      </div>
+                                    </div>
                                   ) : (
-                                    <span className="text-slate-400">—</span>
+                                    <div className="space-y-0.5">
+                                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold uppercase">
+                                        {f.stockFila > 0 ? 'Sin lote' : 'Sin stock'}
+                                      </span>
+                                      <div className="text-[10px] text-slate-500">
+                                        <strong className="text-slate-700">
+                                          {f.stockFila} und.
+                                        </strong>
+                                      </div>
+                                    </div>
                                   )}
                                 </td>
-                                <td className="py-2.5 px-3 text-right font-bold text-slate-900 whitespace-nowrap">
-                                  {f.cvu > 0 ? formatCurrency(f.costoProdSim) : '—'}
-                                </td>
-                              </>
-                            )}
-                            <td className="py-2.5 px-3 text-center">
-                              {f.estado === 'optimo' && (
-                                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
-                                  Óptimo
-                                </span>
                               )}
-                              {f.estado === 'bajo_meta' && (
-                                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
-                                  Bajo meta
+                              <td className="py-2.5 px-3 text-center">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[9px] font-bold uppercase ${
+                                    f.esReventa
+                                      ? 'bg-purple-50 text-purple-700'
+                                      : 'bg-indigo-50 text-indigo-700'
+                                  }`}
+                                >
+                                  {f.esReventa ? 'Reventa' : 'Confección'}
                                 </span>
-                              )}
-                              {f.estado === 'bajo_costo' && (
-                                <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold">
-                                  Bajo costo
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-bold text-slate-900 whitespace-nowrap">
+                                {formatCurrency(f.variante.precio)}
+                              </td>
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                {f.cvu > 0 ? (
+                                  <div>
+                                    <span className="font-semibold text-slate-800">
+                                      {formatCurrency(f.cvu)}
+                                    </span>
+                                    <span className="block text-[9px] font-bold text-slate-400 uppercase">
+                                      {f.fuenteCvu === 'lote'
+                                        ? `Lote ${f.lote?.codigo_lote || ''}`
+                                        : f.fuenteCvu === 'ficha'
+                                        ? 'Ficha BOM'
+                                        : 'Bodega'}
+                                    </span>
+                                    {difiereDeFicha && (
+                                      <span
+                                        className={`block text-[9px] font-bold ${
+                                          f.costoFichaHoy > f.cvu
+                                            ? 'text-amber-700'
+                                            : 'text-indigo-600'
+                                        }`}
+                                      >
+                                        Ficha hoy: {formatCurrency(f.costoFichaHoy)}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div>
+                                    <span className="text-slate-400 italic">$ 0</span>
+                                    {difiereDeFicha && (
+                                      <span className="block text-[9px] font-bold text-indigo-600">
+                                        Ficha hoy: {formatCurrency(f.costoFichaHoy)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                {f.esReventa ? (
+                                  <span className="text-slate-400 text-[11px]">N/A</span>
+                                ) : f.modUnit > 0 ? (
+                                  <span className="font-semibold text-slate-700">
+                                    {formatCurrency(f.modUnit)}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                {f.cvu > 0 ? (
+                                  <span
+                                    className={`font-black ${
+                                      f.estado === 'optimo'
+                                        ? 'text-emerald-700'
+                                        : f.estado === 'bajo_meta'
+                                        ? 'text-amber-700'
+                                        : 'text-rose-600'
+                                    }`}
+                                  >
+                                    {formatCurrency(f.margenContribucionUnit)}{' '}
+                                    <span className="text-[10px]">({f.margenContribucionPct}%)</span>
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400">—</span>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold text-[10px]">
+                                  {f.metaMargenPct}%
                                 </span>
+                              </td>
+                              {simularCifMod && (
+                                <>
+                                  <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                    {f.esReventa ? (
+                                      <span className="text-slate-400 text-[11px]">$ 0 (Reventa)</span>
+                                    ) : f.modUnit > 0 ? (
+                                      <span className="font-semibold text-indigo-700">
+                                        {formatCurrency(f.cifTallerSim)}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400">—</span>
+                                    )}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right font-bold text-slate-900 whitespace-nowrap">
+                                    {f.cvu > 0 ? formatCurrency(f.costoProdSim) : '—'}
+                                  </td>
+                                </>
                               )}
-                              {f.estado === 'sin_costo' && (
-                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
-                                  Sin costo
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        ))
+                              <td className="py-2.5 px-3 text-center">
+                                {f.estado === 'optimo' && (
+                                  <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                                    Óptimo
+                                  </span>
+                                )}
+                                {f.estado === 'bajo_meta' && (
+                                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                                    Bajo meta
+                                  </span>
+                                )}
+                                {f.estado === 'bajo_costo' && (
+                                  <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 text-[10px] font-bold">
+                                    Bajo costo
+                                  </span>
+                                )}
+                                {f.estado === 'sin_costo' && (
+                                  <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">
+                                    Sin costo
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
