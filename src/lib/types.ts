@@ -99,10 +99,18 @@ export interface SesionCaja {
   estado: 'abierta' | 'cerrada';
 }
 
+export type CategoriaEgresoCaja =
+  | 'gasto_operativo'
+  | 'compra_insumos'
+  | 'pago_gasto_fijo'
+  | 'retiro_socio'
+  | 'devolucion';
+
 export interface MovimientoCaja {
   id: string;
   sesion_id: string;
   tipo: 'egreso' | 'ingreso';
+  categoria_egreso?: CategoriaEgresoCaja | null;
   concepto: string;
   monto: number;
   created_at: string;
@@ -279,6 +287,7 @@ export interface ConfiguracionNegocio {
   mensaje_ticket: string;
   ancho_papel_mm: number; // 58 u 80
   simbolo_moneda: string;
+  volumen_anual_objetivo?: number | null;
 }
 
 export interface Usuario {
@@ -348,7 +357,14 @@ export interface FichaTecnica {
   ficha_tecnica_items?: FichaTecnicaItem[];
 }
 
-export type CategoriaGastoFijo = 'arriendo' | 'servicios' | 'mantenimiento' | 'transporte' | 'otro';
+export type CategoriaGastoFijo =
+  | 'arriendo'
+  | 'servicios'
+  | 'mantenimiento'
+  | 'depreciacion'
+  | 'nomina_fija'
+  | 'transporte'
+  | 'otro';
 export type FrecuenciaGastoFijo = 'mensual' | 'bimestral' | 'anual';
 
 export interface GastoFijo {

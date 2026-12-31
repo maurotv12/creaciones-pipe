@@ -1649,5 +1649,17 @@ END $$;
 -- COMMIT;
 -- ==========================================================
 
+-- ==========================================================
+-- 26. CATEGORIZACIÓN DE EGRESOS DE CAJA Y META ANUAL DE ABSORCIÓN
+-- Evita doble contabilización entre caja y BOM/gastos fijos,
+-- y guarda el volumen anual objetivo para tasa referencial de absorción.
+-- ==========================================================
+ALTER TABLE movimientos_caja
+    ADD COLUMN IF NOT EXISTS categoria_egreso TEXT DEFAULT 'gasto_operativo';
+
+ALTER TABLE configuracion_negocio
+    ADD COLUMN IF NOT EXISTS volumen_anual_objetivo INT DEFAULT 1200;
+
+
 
 

@@ -44,6 +44,8 @@ const CATEGORIA_GASTO_LABELS: Record<CategoriaGastoFijo, string> = {
   arriendo: 'Arriendo Casa / Local',
   servicios: 'Servicios (Luz, Agua, Gas, Internet)',
   mantenimiento: 'Mantenimiento de Máquinas',
+  depreciacion: 'Depreciación de Maquinaria y Equipos',
+  nomina_fija: 'Nómina Fija / Administración / Ventas',
   transporte: 'Transporte Fijo / Mensajería',
   otro: 'Otros Gastos Fijos',
 };
@@ -88,6 +90,10 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
   // Asistente rápido de m² dentro del modal
   const [m2Taller, setM2Taller] = useState('');
   const [m2Casa, setM2Casa] = useState('');
+
+  // Asistente rápido de depreciación de maquinaria dentro del modal
+  const [valorMaquina, setValorMaquina] = useState('');
+  const [vidaUtilAnios, setVidaUtilAnios] = useState('5');
 
   const loadFinanzasData = useCallback(async (options?: { silent?: boolean }) => {
     const isSilent = options?.silent ?? false;
@@ -246,6 +252,8 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
     setGastoNotas('');
     setM2Taller('');
     setM2Casa('');
+    setValorMaquina('');
+    setVidaUtilAnios('5');
     setShowGastoModal(true);
   };
 
@@ -261,6 +269,8 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
     setGastoNotas(g.notas || '');
     setM2Taller('');
     setM2Casa('');
+    setValorMaquina('');
+    setVidaUtilAnios('5');
     setShowGastoModal(true);
   };
 
@@ -370,7 +380,9 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
   // Escala máxima para el gráfico de barras de estacionalidad
   const maxBarValue = Math.max(
     analisis.gastoFijoMensual,
-    ...analisis.meses.map((m) => Math.max(m.contribucionMarginal, m.ingresosNetos)),
+    ...analisis.meses.map((m) =>
+      Math.max(m.contribucionMarginal, m.ingresosNetos, m.gastoFijoMensual)
+    ),
     1
   );
 
@@ -489,6 +501,7 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
       {/* Resumen de fuentes adicionales incluidas (Confección, Gastos Operativos Caja y Mermas) */}
       {(analisis.ingresosPedidosAnio > 0 ||
         analisis.gastosCajaOperativosAnio > 0 ||
+        analisis.gastosCajaExcluidosAnio > 0 ||
         analisis.perdidasMermaAnio > 0) && (
         <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-slate-700">
           <span className="font-black text-slate-900 uppercase text-[10px] tracking-wider">
@@ -506,6 +519,29 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
             Pérdidas / Mermas:{' '}
             <strong className="text-rose-700">-{formatCurrency(analisis.perdidasMermaAnio)}</strong>
           </span>
+          {analisis.gastosCajaExcluidosAnio > 0 && (
+            <span className="px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-800 text-[11px] font-semibold">
+              Salidas caja no duplicadas (insumos/fijos/retiros):{' '}
+              <strong>{formatCurrency(analisis.gastosCajaExcluidosAnio)}</strong>
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Aviso si hay pedidos de confección sin costo estimado */}
+      {analisis.pedidosSinCostoCount > 0 && (
+        <div className="p-3.5 bg-indigo-50 border border-indigo-200 rounded-2xl flex items-start gap-2.5 text-xs text-indigo-900">
+          <AlertTriangle className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+          <div>
+            <strong>
+              {analisis.pedidosSinCostoCount}{' '}
+              {analisis.pedidosSinCostoCount === 1
+                ? 'pedido de confección sin costo estimado'
+                : 'pedidos de confección sin costo estimado'}
+              :
+            </strong>{' '}
+            Suman <strong>{formatCurrency(analisis.pedidosSinCostoIngresos)}</strong> en ingresos que aún no aportan contribución marginal. Asígnales su costo en el Dashboard de <strong>Costos</strong> o en <strong>Confección</strong>.
+          </div>
         </div>
       )}
 
@@ -751,13 +787,13 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
                   2,
                   Math.round((Math.max(0, m.contribucionMarginal) / maxBarValue) * 100)
                 );
-                const gfPct = Math.round((analisis.gastoFijoMensual / maxBarValue) * 100);
-                const superaEquilibrio = m.contribucionMarginal >= analisis.gastoFijoMensual;
+                const gfPct = Math.round((m.gastoFijoMensual / maxBarValue) * 100);
+                const superaEquilibrio = m.contribucionMarginal >= m.gastoFijoMensual;
 
                 return (
                   <div key={m.mesIndex} className="flex flex-col items-center h-full justify-end gap-1 group relative">
                     <div className="w-full flex-1 flex items-end justify-center relative">
-                      {analisis.gastoFijoMensual > 0 && (
+                      {m.gastoFijoMensual > 0 && (
                         <div
                           style={{ bottom: `${Math.min(100, gfPct)}%` }}
                           className="absolute left-0 right-0 border-t-2 border-dashed border-rose-400/70 pointer-events-none"
@@ -765,7 +801,7 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
                       )}
                       <div
                         style={{ height: `${heightPct}%` }}
-                        title={`${m.mesNombre}: Contribución ${formatCurrency(m.contribucionMarginal)} | Neto ${formatCurrency(m.utilidadNeta)}`}
+                        title={`${m.mesNombre}: Contribución ${formatCurrency(m.contribucionMarginal)} | Gasto Fijo ${formatCurrency(m.gastoFijoMensual)} | Neto ${formatCurrency(m.utilidadNeta)}`}
                         className={`w-7 sm:w-8 rounded-t-lg transition-all ${
                           m.contribucionMarginal === 0
                             ? 'bg-slate-200'
@@ -976,55 +1012,110 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
                 </div>
               </div>
 
-              {/* Calculadora opcional de m² para prorratear casa vs taller */}
-              <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-2xl space-y-2">
-                <p className="text-[10px] font-black text-indigo-900 uppercase">
-                  Asistente opcional por metros cuadrados (m²)
-                </p>
-                <div className="grid grid-cols-3 gap-2 items-end">
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                      m² del Taller
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.5"
-                      value={m2Taller}
-                      onChange={(e) => setM2Taller(e.target.value)}
-                      placeholder="Ej. 18"
-                      className="w-full px-2 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold"
-                    />
+              {/* Asistente contextual: depreciación de maquinaria o m² para prorratear casa vs taller */}
+              {gastoCategoria === 'depreciacion' ? (
+                <div className="p-3 bg-amber-50/80 border border-amber-200 rounded-2xl space-y-2">
+                  <p className="text-[10px] font-black text-amber-900 uppercase">
+                    Asistente de Depreciación de Maquinaria
+                  </p>
+                  <div className="grid grid-cols-3 gap-2 items-end">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        Valor compra ($)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="50000"
+                        value={valorMaquina}
+                        onChange={(e) => setValorMaquina(e.target.value)}
+                        placeholder="Ej. 3000000"
+                        className="w-full px-2 py-1.5 bg-white border border-amber-200 rounded-lg text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        Vida útil (años)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        max="30"
+                        step="0.5"
+                        value={vidaUtilAnios}
+                        onChange={(e) => setVidaUtilAnios(e.target.value)}
+                        placeholder="Ej. 5"
+                        className="w-full px-2 py-1.5 bg-white border border-amber-200 rounded-lg text-xs font-bold"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const val = parseFloat(valorMaquina) || 0;
+                        const anios = parseFloat(vidaUtilAnios) || 0;
+                        if (val > 0 && anios > 0) {
+                          const cuotaMensual = Math.round(val / (anios * 12));
+                          setGastoTotalHogar(String(cuotaMensual));
+                          setGastoPctTaller('100');
+                          setGastoFrecuencia('mensual');
+                        }
+                      }}
+                      className="py-1.5 px-2 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[10px] font-bold leading-tight"
+                    >
+                      Calcular cuota mensual
+                    </button>
                   </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
-                      m² totales Casa
-                    </label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.5"
-                      value={m2Casa}
-                      onChange={(e) => setM2Casa(e.target.value)}
-                      placeholder="Ej. 75"
-                      className="w-full px-2 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const t = parseFloat(m2Taller) || 0;
-                      const c = parseFloat(m2Casa) || 0;
-                      if (t > 0 && c >= t) {
-                        setGastoPctTaller(String(Math.round((t / c) * 1000) / 10));
-                      }
-                    }}
-                    className="py-1.5 px-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[10px] font-bold"
-                  >
-                    Aplicar %
-                  </button>
                 </div>
-              </div>
+              ) : (
+                <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-2xl space-y-2">
+                  <p className="text-[10px] font-black text-indigo-900 uppercase">
+                    Asistente opcional por metros cuadrados (m²)
+                  </p>
+                  <div className="grid grid-cols-3 gap-2 items-end">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        m² del Taller
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={m2Taller}
+                        onChange={(e) => setM2Taller(e.target.value)}
+                        placeholder="Ej. 18"
+                        className="w-full px-2 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-600 mb-0.5">
+                        m² totales Casa
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.5"
+                        value={m2Casa}
+                        onChange={(e) => setM2Casa(e.target.value)}
+                        placeholder="Ej. 75"
+                        className="w-full px-2 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const t = parseFloat(m2Taller) || 0;
+                        const c = parseFloat(m2Casa) || 0;
+                        if (t > 0 && c >= t) {
+                          setGastoPctTaller(String(Math.round((t / c) * 1000) / 10));
+                        }
+                      }}
+                      className="py-1.5 px-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[10px] font-bold"
+                    >
+                      Aplicar %
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Vigencia opcional para no alterar reportes de años anteriores */}
               <div className="grid grid-cols-2 gap-3">

@@ -18,7 +18,7 @@ import {
   Download
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { SesionCaja, MovimientoCaja, Venta, Abono, ConfiguracionNegocio, AjusteVenta } from '@/lib/types';
+import { SesionCaja, MovimientoCaja, Venta, Abono, ConfiguracionNegocio, AjusteVenta, CategoriaEgresoCaja } from '@/lib/types';
 import { formatCurrency, formatDateTime, getDesglosePagoVenta } from '@/lib/formatters';
 import { exportToCsv } from '@/lib/exportCsv';
 import { useAuth } from '@/lib/authContext';
@@ -29,6 +29,59 @@ interface CajaModuleProps {
   cajasAbiertas?: SesionCaja[];
   config: ConfiguracionNegocio | null;
   onRefreshSesion: () => void;
+}
+
+const CATEGORIA_EGRESO_CONFIG: Record<
+  Exclude<CategoriaEgresoCaja, 'devolucion'>,
+  { label: string; shortLabel: string; badge: string; badgeClass: string; prefixFallback: string }
+> = {
+  gasto_operativo: {
+    label: 'Gasto operativo (aseo, almuerzo, papelería, flete)',
+    shortLabel: 'Operativo',
+    badge: 'Impacta P&G',
+    badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    prefixFallback: '',
+  },
+  compra_insumos: {
+    label: 'Compra de insumos/telas/hilos (ya va en Ficha/Inv.)',
+    shortLabel: 'Insumos',
+    badge: 'No duplica en P&G',
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    prefixFallback: '[Insumos] ',
+  },
+  pago_gasto_fijo: {
+    label: 'Pago de gasto fijo (arriendo, luz, agua, mant.)',
+    shortLabel: 'Gasto Fijo',
+    badge: 'No duplica en P&G',
+    badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
+    prefixFallback: '[Gasto Fijo] ',
+  },
+  retiro_socio: {
+    label: 'Retiro personal / traslado a banco',
+    shortLabel: 'Retiro',
+    badge: 'No es gasto',
+    badgeClass: 'bg-slate-100 text-slate-600 border-slate-200',
+    prefixFallback: '[Retiro] ',
+  },
+};
+
+function resolveCategoriaEgresoBadge(mov: MovimientoCaja) {
+  if (mov.tipo !== 'egreso') return null;
+  if (mov.categoria_egreso && mov.categoria_egreso !== 'devolucion') {
+    return CATEGORIA_EGRESO_CONFIG[mov.categoria_egreso];
+  }
+  const c = (mov.concepto || '').trim().toLowerCase();
+  if (c.startsWith('[insumos]')) return CATEGORIA_EGRESO_CONFIG.compra_insumos;
+  if (c.startsWith('[gasto fijo]')) return CATEGORIA_EGRESO_CONFIG.pago_gasto_fijo;
+  if (c.startsWith('[retiro]')) return CATEGORIA_EGRESO_CONFIG.retiro_socio;
+  if (c.startsWith('devolución') || c.startsWith('devolucion') || c.startsWith('anulación') || c.startsWith('anulacion')) {
+    return {
+      shortLabel: 'Devolución',
+      badge: 'Ajuste venta',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    };
+  }
+  return null;
 }
 
 export const CajaModule: React.FC<CajaModuleProps> = ({
@@ -51,6 +104,7 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
 
   const [showGastoModal, setShowGastoModal] = useState(false);
   const [tipoMovimientoModal, setTipoMovimientoModal] = useState<'egreso' | 'ingreso'>('egreso');
+  const [categoriaEgresoModal, setCategoriaEgresoModal] = useState<Exclude<CategoriaEgresoCaja, 'devolucion'>>('gasto_operativo');
   const [conceptoGasto, setConceptoGasto] = useState('');
   const [montoGasto, setMontoGasto] = useState('');
 
@@ -279,16 +333,41 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
     }
 
     try {
-      const { error } = await supabase.from('movimientos_caja').insert({
+      const payload: Record<string, any> = {
         sesion_id: sesionActiva.id,
         tipo: tipoMovimientoModal,
         concepto: conceptoGasto.trim(),
         monto: monto,
-      });
+      };
+      if (tipoMovimientoModal === 'egreso') {
+        payload.categoria_egreso = categoriaEgresoModal;
+      }
+
+      let { error } = await supabase.from('movimientos_caja').insert(payload);
+
+      if (
+        error &&
+        tipoMovimientoModal === 'egreso' &&
+        (error.message?.includes('categoria_egreso') || error.code === 'PGRST204')
+      ) {
+        const prefix = CATEGORIA_EGRESO_CONFIG[categoriaEgresoModal]?.prefixFallback || '';
+        const fallbackConcepto =
+          prefix && !conceptoGasto.trim().toLowerCase().startsWith(prefix.trim().toLowerCase())
+            ? `${prefix}${conceptoGasto.trim()}`
+            : conceptoGasto.trim();
+        const retry = await supabase.from('movimientos_caja').insert({
+          sesion_id: sesionActiva.id,
+          tipo: tipoMovimientoModal,
+          concepto: fallbackConcepto,
+          monto: monto,
+        });
+        error = retry.error;
+      }
 
       if (error) throw error;
       setConceptoGasto('');
       setMontoGasto('');
+      setCategoriaEgresoModal('gasto_operativo');
       setShowGastoModal(false);
       loadDatosSesion(sesionActiva.id);
     } catch (err: any) {
@@ -509,6 +588,7 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
               <button
                 onClick={() => {
                   setTipoMovimientoModal('egreso');
+                  setCategoriaEgresoModal('gasto_operativo');
                   setConceptoGasto('');
                   setMontoGasto('');
                   setShowGastoModal(true);
@@ -594,17 +674,27 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
             <div>
               <h3 className="text-sm font-bold text-slate-800 mb-2">Movimientos de Efectivo en este Turno:</h3>
               <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden bg-white">
-                {movimientosSesion.map((mov) => (
-                  <div key={mov.id} className="p-3 flex items-center justify-between text-xs">
-                    <div>
-                      <p className="font-bold text-slate-800">{mov.concepto}</p>
-                      <p className="text-[10px] text-slate-400">{formatDateTime(mov.created_at)}</p>
+                {movimientosSesion.map((mov) => {
+                  const catInfo = resolveCategoriaEgresoBadge(mov);
+                  return (
+                    <div key={mov.id} className="p-3 flex items-center justify-between text-xs gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="font-bold text-slate-800">{mov.concepto}</p>
+                          {catInfo && (
+                            <span className={`px-1.5 py-0.5 rounded-full border text-[9px] font-bold ${catInfo.badgeClass}`}>
+                              {catInfo.shortLabel} · {catInfo.badge}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10px] text-slate-400">{formatDateTime(mov.created_at)}</p>
+                      </div>
+                      <span className={`font-bold shrink-0 ${mov.tipo === 'ingreso' ? 'text-emerald-600' : 'text-rose-600'}`}>
+                        {mov.tipo === 'ingreso' ? '+' : '-'}{formatCurrency(mov.monto)}
+                      </span>
                     </div>
-                    <span className={`font-bold ${mov.tipo === 'ingreso' ? 'text-emerald-600' : 'text-rose-600'}`}>
-                      {mov.tipo === 'ingreso' ? '+' : '-'}{formatCurrency(mov.monto)}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -876,6 +966,34 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
             </div>
 
             <form onSubmit={handleRegistrarGasto} className="space-y-3">
+              {tipoMovimientoModal === 'egreso' && (
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-bold text-slate-700 uppercase">
+                    Tipo de Salida:
+                  </label>
+                  <select
+                    value={categoriaEgresoModal}
+                    onChange={(e) =>
+                      setCategoriaEgresoModal(
+                        e.target.value as Exclude<CategoriaEgresoCaja, 'devolucion'>
+                      )
+                    }
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:ring-2 focus:ring-blue-500"
+                  >
+                    {(Object.keys(CATEGORIA_EGRESO_CONFIG) as Exclude<CategoriaEgresoCaja, 'devolucion'>[]).map(
+                      (key) => (
+                        <option key={key} value={key}>
+                          {CATEGORIA_EGRESO_CONFIG[key].label}
+                        </option>
+                      )
+                    )}
+                  </select>
+                  <p className="text-[10px] text-slate-500 leading-snug">
+                    Compras de insumos, pagos de recibos fijos y retiros <strong>no se restan doble</strong> de la utilidad en el Dashboard de Costos.
+                  </p>
+                </div>
+              )}
+
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
                   Concepto / Motivo:

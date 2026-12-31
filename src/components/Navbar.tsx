@@ -18,7 +18,8 @@ import {
   KeyRound,
   X,
   CheckCircle2,
-  QrCode
+  QrCode,
+  Calculator
 } from 'lucide-react';
 import { SesionCaja, ConfiguracionNegocio } from '@/lib/types';
 import { formatCurrency } from '@/lib/formatters';
@@ -79,6 +80,7 @@ export const Navbar: React.FC<NavbarProps> = ({
     { id: 'confeccion', href: '/confeccion', label: 'Confección', icon: Scissors, adminOnly: true },
     { id: 'caja', href: '/caja', label: 'Turno Caja', icon: DollarSign, adminOnly: false },
     { id: 'qr', href: '/qr', label: 'Códigos QR', icon: QrCode, adminOnly: true },
+    { id: 'costos', href: '/costos', label: 'Costos', icon: Calculator, adminOnly: true },
     { id: 'admin', href: '/admin', label: 'Administración', icon: ShieldCheck, adminOnly: true },
     { id: 'configuracion', href: '/configuracion', label: 'Ajustes', icon: Settings, adminOnly: true },
   ];
@@ -93,22 +95,22 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex items-center justify-between h-16">
             {/* Logo / Nombre del Negocio */}
-            <Link href="/pos" className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
-                <Scissors className="w-5 h-5" />
+            <Link href="/pos" className="flex items-center gap-2.5 shrink-0">
+              <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 shrink-0">
+                <Scissors className="w-4 h-4" />
               </div>
-              <div>
-                <h1 className="text-base sm:text-lg font-bold text-slate-900 leading-tight">
+              <div className="min-w-0">
+                <h1 className="text-sm sm:text-base font-bold text-slate-900 leading-tight whitespace-nowrap">
                   {config?.nombre_negocio || 'Creaciones Pipe'}
                 </h1>
-                <p className="text-[11px] text-slate-500 font-medium hidden sm:block">
+                <p className="text-[10px] text-slate-500 font-medium hidden xl:block whitespace-nowrap">
                   Uniformes Escolares & Confección
                 </p>
               </div>
             </Link>
 
             {/* Pestañas para Escritorio */}
-            <nav className="hidden lg:flex items-center gap-1 bg-slate-100 p-1.5 rounded-2xl border border-slate-200/80">
+            <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 bg-slate-100 p-1 rounded-2xl border border-slate-200/80">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = isPathActive(item.href);
@@ -116,13 +118,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <Link
                     key={item.id}
                     href={item.href}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                    className={`flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
                       isActive
                         ? 'bg-white text-blue-600 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
                     }`}
                   >
-                    <Icon className={`w-4 h-4 ${isActive ? 'text-blue-600' : 'text-slate-500'}`} />
+                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-600' : 'text-slate-500'}`} />
                     <span>{item.label}</span>
                   </Link>
                 );
@@ -130,23 +132,23 @@ export const Navbar: React.FC<NavbarProps> = ({
             </nav>
 
             {/* Zona Derecha: Mi Caja + Usuario + Cerrar Sesión */}
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               {sesionActiva ? (
                 <Link
                   href="/caja"
-                  className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold hover:bg-emerald-100 transition-colors shadow-sm"
+                  className="hidden sm:flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 hover:bg-emerald-100 transition-colors shadow-sm"
                   title="Tu turno de caja está abierto"
                 >
-                  <CircleDot className="w-3 h-3 text-emerald-600 animate-pulse" />
+                  <CircleDot className="w-3 h-3 text-emerald-600 animate-pulse shrink-0" />
                   <span>Mi Caja: {formatCurrency(sesionActiva.monto_apertura)}</span>
                 </Link>
               ) : (
                 <Link
                   href="/caja"
-                  className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold hover:bg-rose-100 transition-colors shadow-sm"
+                  className="hidden sm:flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 hover:bg-rose-100 transition-colors shadow-sm"
                   title="Debes abrir tu turno de caja para poder vender"
                 >
-                  <AlertCircle className="w-3 h-3 text-rose-600" />
+                  <AlertCircle className="w-3 h-3 text-rose-600 shrink-0" />
                   <span>Sin Turno Abierto</span>
                 </Link>
               )}
@@ -162,21 +164,21 @@ export const Navbar: React.FC<NavbarProps> = ({
                   setShowProfileModal(true);
                 }}
                 title="Mi Cuenta: cambiar mi contraseña o PIN"
-                className="flex items-center gap-2 px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl transition-colors"
+                className="flex items-center gap-2 px-2 py-1.5 bg-slate-50 hover:bg-slate-100 border border-slate-200 rounded-xl transition-colors shrink-0"
               >
                 <div
-                  className={`w-7 h-7 rounded-lg flex items-center justify-center text-white text-xs font-bold ${
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center text-white text-xs font-bold shrink-0 ${
                     isAdmin ? 'bg-blue-600' : 'bg-emerald-600'
                   }`}
                 >
                   {isAdmin ? <ShieldCheck className="w-4 h-4" /> : <User className="w-4 h-4" />}
                 </div>
-                <div className="text-left hidden md:block">
-                  <p className="text-xs font-bold text-slate-900 leading-tight max-w-[120px] truncate">
+                <div className="text-left hidden 2xl:block">
+                  <p className="text-xs font-bold text-slate-900 leading-tight max-w-[120px] truncate whitespace-nowrap">
                     {currentUser?.nombre || 'Usuario'}
                   </p>
                   <span
-                    className={`text-[10px] font-bold uppercase ${
+                    className={`text-[10px] font-bold uppercase whitespace-nowrap ${
                       isAdmin ? 'text-blue-600' : 'text-emerald-600'
                     }`}
                   >
@@ -188,11 +190,11 @@ export const Navbar: React.FC<NavbarProps> = ({
               {/* Botón Cerrar Sesión */}
               <button
                 onClick={() => logout()}
-                className="flex items-center gap-1.5 px-2.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition-colors"
+                className="flex items-center gap-1.5 px-2.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-colors"
                 title="Cerrar sesión"
               >
-                <LogOut className="w-4 h-4" />
-                <span className="hidden xl:inline">Salir</span>
+                <LogOut className="w-4 h-4 shrink-0" />
+                <span className="hidden 2xl:inline">Salir</span>
               </button>
             </div>
           </div>

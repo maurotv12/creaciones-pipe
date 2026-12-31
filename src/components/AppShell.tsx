@@ -8,7 +8,7 @@ import { AppStateProvider, useAppState } from '@/lib/appStateContext';
 import { LoginScreen } from '@/components/LoginScreen';
 import { Navbar } from '@/components/Navbar';
 
-const ADMIN_ONLY_PREFIXES = ['/admin', '/qr', '/configuracion', '/confeccion'];
+const ADMIN_ONLY_PREFIXES = ['/costos', '/admin', '/qr', '/configuracion', '/confeccion'];
 
 function AppShellContent({ children }: { children: React.ReactNode }) {
   const pathname = usePathname() || '/';

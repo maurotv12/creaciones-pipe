@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
+import Link from 'next/link';
 import {
   ShieldCheck,
   School,
@@ -25,7 +26,8 @@ import {
   ShieldAlert,
   Download,
   Layers,
-  Scale
+  Scale,
+  Calculator
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -600,6 +602,13 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
           <p className="text-xs text-slate-400 mt-1">
             Control integral de colegios, tipos de uniformes, precios, reportes de negocio y personal.
           </p>
+          <Link
+            href="/costos"
+            className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold transition-colors"
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span>Abrir Dashboard de Costos →</span>
+          </Link>
         </div>
 
         {/* Pestañas de Navegación Interna */}

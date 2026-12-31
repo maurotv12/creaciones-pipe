@@ -46,6 +46,7 @@ interface CosteoProductosModuleProps {
   productos: Producto[];
   colegios: Colegio[];
   onRefreshData?: () => void;
+  cuotaFijaPorPrenda?: number;
 }
 
 interface DraftItem {
@@ -77,6 +78,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
   productos,
   colegios,
   onRefreshData,
+  cuotaFijaPorPrenda: cuotaFijaProp,
 }) => {
   const { currentUser } = useAuth();
   const [vista, setVista] = useState<'fichas' | 'insumos'>('fichas');
@@ -191,6 +193,17 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
     }
     return map;
   }, [fichas]);
+
+  // Map rápido insumo_id -> Insumo (para aplicar merma únicamente a categoría 'tela')
+  const insumosById = useMemo(() => {
+    const map = new Map<string, Insumo>();
+    for (const ins of insumos) {
+      map.set(ins.id, ins);
+    }
+    return map;
+  }, [insumos]);
+
+  const cuotaFijaEfectiva = cuotaFijaProp && cuotaFijaProp > 0 ? cuotaFijaProp : 0;
 
   const lotesSinCostoByVariante = useMemo(() => {
     const map = new Map<string, LoteInventario[]>();
@@ -313,6 +326,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       items: draftItems.map((it) => ({
         cantidad: parseFloat(it.cantidad) || 0,
         costo_unitario_consumo: it.costo_unitario_consumo,
+        categoria: it.insumo_id ? insumosById.get(it.insumo_id)?.categoria : undefined,
       })),
       mermaPct: parseFloat(mermaPct) || 0,
       insumosMenoresModo: menoresModo,
@@ -322,7 +336,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
       minutosConfeccion: parseFloat(modMinutos) || 0,
       tarifaHoraMod: parseFloat(modTarifaHora) || 0,
     });
-  }, [draftItems, mermaPct, menoresModo, menoresValor, modModo, modValor, modMinutos, modTarifaHora]);
+  }, [draftItems, insumosById, mermaPct, menoresModo, menoresValor, modModo, modValor, modMinutos, modTarifaHora]);
 
   const precioSugeridoLive = useMemo(() => {
     return calcularPrecioSugerido(
@@ -558,6 +572,7 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
           items: updatedItems.map((it) => ({
             cantidad: Number(it.cantidad) || 0,
             costo_unitario_consumo: Number(it.costo_unitario_consumo) || 0,
+            categoria: it.insumo_id ? insumosById.get(it.insumo_id)?.categoria : undefined,
           })),
           mermaPct: Number(ficha.merma_pct) || 0,
           insumosMenoresModo: ficha.insumos_menores_modo,
@@ -1443,10 +1458,13 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                   <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
                       <p className="text-[11px] font-black text-amber-900 uppercase">
-                        Merma / Desperdicio de Corte (% sobre Materiales)
+                        Merma / Desperdicio de Corte (% solo sobre Telas)
                       </p>
                       <p className="text-[10px] text-amber-800/80">
-                        En confección suele ser 5%–15% por retazos y desperdicio de tela al cortar.
+                        Base telas: <strong>{formatCurrency(totalesLive.subtotalTelas)}</strong>
+                        {totalesLive.subtotalTelas === 0 && draftItems.length > 0
+                          ? ' · No hay insumos categoría "Tela" agregados.'
+                          : ' · No aplica a bordados, botones ni empaques.'}
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
@@ -1643,12 +1661,25 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                       >
                         Margen Contribución: {formatCurrency(margenContribucionUnit)} ({margenContribucionPct}%)
                       </p>
+                      {precioActualVariante > 0 && totalesLive.costoVariableTotal > 0 && (
+                        <span
+                          className={`mt-1 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black ${
+                            margenContribucionPct >= (parseFloat(margenObjetivo) || 0)
+                              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                              : 'bg-amber-500/20 text-amber-300 border border-amber-400/40'
+                          }`}
+                        >
+                          {margenContribucionPct >= (parseFloat(margenObjetivo) || 0)
+                            ? '✓ Cumple meta'
+                            : 'Debajo de meta'}
+                        </span>
+                      )}
                     </div>
 
                     <div className="bg-white/10 p-3 rounded-2xl space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
                         <label className="text-[10px] font-bold text-indigo-200 uppercase">
-                          Margen Meta (%)
+                          Margen Contribución (%)
                         </label>
                         <input
                           type="number"
@@ -1674,8 +1705,47 @@ export const CosteoProductosModule: React.FC<CosteoProductosModuleProps> = ({
                           </button>
                         )}
                       </div>
+                      <p className="text-[10px] text-slate-300 leading-snug">
+                        Cubre CVU y deja el % de contribución para gastos fijos y utilidad.
+                      </p>
                     </div>
                   </div>
+
+                  {/* Franja Referencial de Costo Absorbido (sin modificar el CVU guardado) */}
+                  {cuotaFijaEfectiva > 0 && (() => {
+                    const costoAbsorbido = totalesLive.costoVariableTotal + cuotaFijaEfectiva;
+                    const utilidadNetaUnit = precioActualVariante - costoAbsorbido;
+                    const margenNetoPct =
+                      precioActualVariante > 0
+                        ? Math.round((utilidadNetaUnit / precioActualVariante) * 100)
+                        : 0;
+                    const colorNeto =
+                      margenNetoPct >= 15
+                        ? 'text-emerald-400'
+                        : margenNetoPct > 0
+                        ? 'text-amber-300'
+                        : 'text-rose-400';
+
+                    return (
+                      <div className="pt-3 border-t border-white/15 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                        <div className="text-indigo-100">
+                          <span className="font-bold uppercase text-[10px] text-indigo-300 block sm:inline sm:mr-2">
+                            Ref. Costo Absorbido (con Gastos Fijos):
+                          </span>
+                          <span>
+                            CVU <strong>{formatCurrency(totalesLive.costoVariableTotal)}</strong> + Cuota Fija Ref.{' '}
+                            <strong>{formatCurrency(cuotaFijaEfectiva)}/und.</strong> ={' '}
+                            <strong className="text-white">
+                              Costo Total Absorbido: {formatCurrency(costoAbsorbido)}
+                            </strong>
+                          </span>
+                        </div>
+                        <div className={`font-black shrink-0 ${colorNeto}`}>
+                          Utilidad Neta Est. / Prenda: {formatCurrency(utilidadNetaUnit)} ({margenNetoPct}%)
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Aviso para asignar costo de esta ficha a lotes que nacieron en $0 */}
