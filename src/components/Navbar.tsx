@@ -74,15 +74,15 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   const allNavItems = [
-    { id: 'pos', href: '/pos', label: 'Caja POS', icon: ShoppingCart, adminOnly: false },
-    { id: 'ventas', href: '/ventas', label: 'Ventas', icon: ReceiptText, adminOnly: false },
-    { id: 'inventario', href: '/inventario', label: 'Inventario', icon: Package, adminOnly: false },
-    { id: 'confeccion', href: '/confeccion', label: 'Confección', icon: Scissors, adminOnly: true },
-    { id: 'caja', href: '/caja', label: 'Turno Caja', icon: DollarSign, adminOnly: false },
-    { id: 'qr', href: '/qr', label: 'Códigos QR', icon: QrCode, adminOnly: true },
-    { id: 'costos', href: '/costos', label: 'Costos', icon: Calculator, adminOnly: true },
-    { id: 'admin', href: '/admin', label: 'Administración', icon: ShieldCheck, adminOnly: true },
-    { id: 'configuracion', href: '/configuracion', label: 'Ajustes', icon: Settings, adminOnly: true },
+    { id: 'pos', href: '/pos', label: 'Caja', icon: ShoppingCart, adminOnly: false, iconOnly: false },
+    { id: 'ventas', href: '/ventas', label: 'Ventas', icon: ReceiptText, adminOnly: false, iconOnly: false },
+    { id: 'inventario', href: '/inventario', label: 'Inventario', icon: Package, adminOnly: false, iconOnly: false },
+    { id: 'confeccion', href: '/confeccion', label: 'Confección', icon: Scissors, adminOnly: true, iconOnly: false },
+    { id: 'caja', href: '/caja', label: 'Turno Caja', icon: DollarSign, adminOnly: false, iconOnly: false },
+    { id: 'qr', href: '/qr', label: 'QR', icon: QrCode, adminOnly: true, iconOnly: false },
+    { id: 'costos', href: '/costos', label: 'Costos', icon: Calculator, adminOnly: true, iconOnly: false },
+    { id: 'admin', href: '/admin', label: 'Admin', icon: ShieldCheck, adminOnly: true, iconOnly: false },
+    { id: 'configuracion', href: '/configuracion', label: 'Ajustes', icon: Settings, adminOnly: true, iconOnly: true },
   ];
 
   const navItems = allNavItems.filter((item) => !item.adminOnly || isAdmin);
@@ -92,10 +92,10 @@ export const Navbar: React.FC<NavbarProps> = ({
     <>
       {/* Header superior */}
       <header className="sticky top-0 z-40 bg-white border-b border-slate-200 shadow-sm print:hidden">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-16">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-4 lg:px-5">
+          <div className="flex items-center justify-between gap-2 h-16">
             {/* Logo / Nombre del Negocio */}
-            <Link href="/pos" className="flex items-center gap-2.5 shrink-0">
+            <Link href="/pos" className="flex items-center gap-2 shrink-0">
               <div className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-500/20 shrink-0">
                 <Scissors className="w-4 h-4" />
               </div>
@@ -104,13 +104,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                   {config?.nombre_negocio || 'Creaciones Pipe'}
                 </h1>
                 <p className="text-[10px] text-slate-500 font-medium hidden xl:block whitespace-nowrap">
-                  Uniformes Escolares & Confección
+                  Uniformes Escolares
                 </p>
               </div>
             </Link>
 
             {/* Pestañas para Escritorio */}
-            <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 bg-slate-100 p-1 rounded-2xl border border-slate-200/80">
+            <nav className="hidden lg:flex items-center gap-0.5 bg-slate-100 p-1 rounded-2xl border border-slate-200/80 min-w-0 overflow-x-auto no-scrollbar">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const isActive = isPathActive(item.href);
@@ -118,14 +118,18 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <Link
                     key={item.id}
                     href={item.href}
-                    className={`flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
+                    title={item.label}
+                    aria-label={item.label}
+                    className={`flex items-center gap-1 shrink-0 rounded-xl text-[11px] xl:text-xs font-bold whitespace-nowrap transition-all ${
+                      item.iconOnly ? 'p-1.5' : 'px-2 py-1.5'
+                    } ${
                       isActive
                         ? 'bg-white text-blue-600 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
                     }`}
                   >
-                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-blue-600' : 'text-slate-500'}`} />
-                    <span>{item.label}</span>
+                    <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-blue-600' : 'text-slate-500'}`} />
+                    {!item.iconOnly && <span>{item.label}</span>}
                   </Link>
                 );
               })}
@@ -137,10 +141,13 @@ export const Navbar: React.FC<NavbarProps> = ({
                 <Link
                   href="/caja"
                   className="hidden sm:flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 hover:bg-emerald-100 transition-colors shadow-sm"
-                  title="Tu turno de caja está abierto"
+                  title="Mi Caja abierta"
                 >
                   <CircleDot className="w-3 h-3 text-emerald-600 animate-pulse shrink-0" />
-                  <span>Mi Caja: {formatCurrency(sesionActiva.monto_apertura)}</span>
+                  <span>
+                    <span className="hidden 2xl:inline">Mi Caja: </span>
+                    {formatCurrency(sesionActiva.monto_apertura)}
+                  </span>
                 </Link>
               ) : (
                 <Link
@@ -149,7 +156,10 @@ export const Navbar: React.FC<NavbarProps> = ({
                   title="Debes abrir tu turno de caja para poder vender"
                 >
                   <AlertCircle className="w-3 h-3 text-rose-600 shrink-0" />
-                  <span>Sin Turno Abierto</span>
+                  <span>
+                    <span className="2xl:hidden">Sin Caja</span>
+                    <span className="hidden 2xl:inline">Sin Turno Abierto</span>
+                  </span>
                 </Link>
               )}
 
