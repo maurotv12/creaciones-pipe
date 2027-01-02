@@ -3754,6 +3754,7 @@ export const InventarioModule: React.FC = () => {
           setActionAfterPin(null);
         }}
         requiredRole="admin"
+        scope="inventario_crear"
         title="Autorización Exprés Requerida"
         description="Solicita al Administrador su PIN de 4 dígitos para autorizar esta acción sin cerrar tu sesión"
         onSuccess={(authorizedUser) => {

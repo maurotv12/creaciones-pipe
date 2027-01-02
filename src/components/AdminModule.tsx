@@ -100,7 +100,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
   const [usuarioEmail, setUsuarioEmail] = useState('');
   const [usuarioTelefono, setUsuarioTelefono] = useState('');
   const [usuarioDocumento, setUsuarioDocumento] = useState('');
-  const [usuarioPin, setUsuarioPin] = useState('0000');
+  const [usuarioPin, setUsuarioPin] = useState('');
   const [usuarioRol, setUsuarioRol] = useState<'admin' | 'vendedor'>('vendedor');
   const [savingUsuario, setSavingUsuario] = useState(false);
 
@@ -442,7 +442,16 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       alert('Si vas a cambiar la contraseña, debe tener al menos 6 caracteres.');
       return;
     }
-    if (usuarioPin && !/^\d{4}$/.test(usuarioPin)) {
+    if (!editingUsuario && usuarioRol === 'admin') {
+      if (!/^\d{4}$/.test(usuarioPin)) {
+        alert('Los Administradores requieren un PIN exprés explícito de 4 dígitos numéricos.');
+        return;
+      }
+      if (usuarioPin === '0000') {
+        alert('Por seguridad, el PIN de Administrador no puede ser 0000.');
+        return;
+      }
+    } else if (usuarioPin && !/^\d{4}$/.test(usuarioPin)) {
       alert('El PIN rápido debe contener exactamente 4 dígitos numéricos.');
       return;
     }
@@ -460,8 +469,6 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
 
       if (usuarioPin.trim().length > 0) {
         payload.pin = usuarioPin.trim();
-      } else if (!editingUsuario) {
-        payload.pin = '0000';
       }
 
       if (usuarioPassword.length > 0) {
@@ -490,7 +497,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
       setUsuarioEmail('');
       setUsuarioTelefono('');
       setUsuarioDocumento('');
-      setUsuarioPin('0000');
+      setUsuarioPin('');
       await reloadUsuarios();
     } catch (err: any) {
       alert('Error guardando usuario: ' + err.message);
@@ -1299,7 +1306,7 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
                 setUsuarioEmail('');
                 setUsuarioTelefono('');
                 setUsuarioDocumento('');
-                setUsuarioPin('0000');
+                setUsuarioPin('');
                 setUsuarioRol('vendedor');
                 setShowUsuarioModal(true);
               }}
@@ -1648,13 +1655,22 @@ export const AdminModule: React.FC<AdminModuleProps> = ({ config, onRefreshData 
 
                 <div>
                   <label className="block text-[11px] font-bold text-slate-700 uppercase mb-1">
-                    PIN Exprés (4 dígitos):
+                    {usuarioRol === 'admin'
+                      ? 'PIN Exprés (4 dígitos, obligatorio):'
+                      : 'PIN Exprés (4 dígitos, opc.):'}
                   </label>
                   <input
                     type="password"
                     inputMode="numeric"
                     maxLength={4}
-                    placeholder={editingUsuario ? 'Vacío = mantener' : 'Ej: 1234'}
+                    required={!editingUsuario && usuarioRol === 'admin'}
+                    placeholder={
+                      editingUsuario
+                        ? 'Vacío = mantener'
+                        : usuarioRol === 'admin'
+                          ? '4 dígitos (no 0000)'
+                          : 'Opcional'
+                    }
                     value={usuarioPin}
                     onChange={(e) => setUsuarioPin(e.target.value.replace(/\D/g, ''))}
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-center text-sm font-mono font-bold tracking-widest"

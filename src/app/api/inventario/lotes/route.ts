@@ -1,10 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  clearPinAuthCookie,
   getAuthenticatedUser,
   getServerSupabase,
   PIN_AUTH_COOKIE_NAME,
   verifyPinAuthToken,
 } from '@/lib/sessionServer';
+import {
+  consumirFifo,
+  procesarAjusteVentaServer,
+  recalcularVarianteDesdeLotes,
+  restaurarVentaInventarioServer,
+} from '@/lib/inventarioLotesServer';
 
 const SENSITIVE_FIELDS = new Set(['costo_unitario', 'ficha_snapshot', 'costo_total']);
 
@@ -39,106 +46,6 @@ function isMissingTableError(err: any): boolean {
   );
 }
 
-async function recalcularVarianteDesdeLotes(supabase: any, varianteId: string) {
-  const { error: rpcErr } = await supabase.rpc('recalcular_resumen_variante', {
-    p_variante_id: varianteId,
-  });
-  if (!rpcErr) return;
-
-  // Fallback si la RPC no está disponible
-  const { data: lotes } = await supabase
-    .from('lotes_inventario')
-    .select('cantidad_disponible, costo_unitario, created_at')
-    .eq('variante_id', varianteId)
-    .order('created_at', { ascending: false });
-
-  if (!lotes || lotes.length === 0) return;
-
-  const activos = lotes.filter((l: any) => (Number(l.cantidad_disponible) || 0) > 0);
-  const stockTotal = activos.reduce(
-    (s: number, l: any) => s + (Number(l.cantidad_disponible) || 0),
-    0
-  );
-  if (stockTotal > 0) {
-    const valorTotal = activos.reduce(
-      (s: number, l: any) =>
-        s + (Number(l.cantidad_disponible) || 0) * (Number(l.costo_unitario) || 0),
-      0
-    );
-    const costoProm = Math.round((valorTotal / stockTotal) * 100) / 100;
-    await supabase
-      .from('variantes')
-      .update({ stock: stockTotal, costo_unitario: costoProm })
-      .eq('id', varianteId);
-  } else {
-    const ultimoCosto = Number(lotes[0]?.costo_unitario) || 0;
-    await supabase
-      .from('variantes')
-      .update({ stock: 0, costo_unitario: ultimoCosto })
-      .eq('id', varianteId);
-  }
-}
-
-async function consumirFifo(
-  supabase: any,
-  varianteId: string,
-  cantidad: number,
-  fallbackCosto: number
-): Promise<{
-  slices: { lote_id: string; codigo_lote: string; cantidad: number; costo_unitario: number }[];
-  costoUnitPromedio: number;
-  costoTotal: number;
-  codigoResumen: string | null;
-  firstLoteId: string | null;
-}> {
-  const { data: lotes } = await supabase
-    .from('lotes_inventario')
-    .select('id, codigo_lote, cantidad_disponible, costo_unitario')
-    .eq('variante_id', varianteId)
-    .gt('cantidad_disponible', 0)
-    .order('created_at', { ascending: true })
-    .order('id', { ascending: true });
-
-  let restante = cantidad;
-  let costoAcum = 0;
-  const slices: { lote_id: string; codigo_lote: string; cantidad: number; costo_unitario: number }[] = [];
-
-  for (const lote of lotes || []) {
-    if (restante <= 0) break;
-    const disp = Number(lote.cantidad_disponible) || 0;
-    const tomar = Math.min(disp, restante);
-    if (tomar <= 0) continue;
-
-    await supabase
-      .from('lotes_inventario')
-      .update({ cantidad_disponible: disp - tomar })
-      .eq('id', lote.id);
-
-    const cu = Number(lote.costo_unitario) || 0;
-    costoAcum += cu * tomar;
-    slices.push({
-      lote_id: lote.id,
-      codigo_lote: lote.codigo_lote,
-      cantidad: tomar,
-      costo_unitario: cu,
-    });
-    restante -= tomar;
-  }
-
-  if (restante > 0) {
-    costoAcum += fallbackCosto * restante;
-  }
-
-  const costoUnitPromedio = cantidad > 0 ? Math.round((costoAcum / cantidad) * 100) / 100 : fallbackCosto;
-  return {
-    slices,
-    costoUnitPromedio,
-    costoTotal: Math.round(costoAcum * 100) / 100,
-    codigoResumen: slices.length === 1 ? slices[0].codigo_lote : slices.length > 1 ? 'FIFO' : null,
-    firstLoteId: slices.length === 1 ? slices[0].lote_id : null,
-  };
-}
-
 export async function POST(req: NextRequest) {
   const auth = await getAuthenticatedUser(req);
   if (!auth) {
@@ -157,12 +64,12 @@ export async function POST(req: NextRequest) {
 
   const isAdmin = auth.user.rol === 'admin';
   const pinCookie = req.cookies.get(PIN_AUTH_COOKIE_NAME)?.value;
-  const pinAuth = verifyPinAuthToken(pinCookie, auth.user.id);
-  const hasAdminPrivilege = isAdmin || Boolean(pinAuth);
+  const pinAuthCrear = verifyPinAuthToken(pinCookie, auth.user.id, 'inventario_crear');
+  const hasCrearPrivilege = isAdmin || Boolean(pinAuthCrear);
   const actorNombre = isAdmin
     ? auth.user.nombre
-    : pinAuth
-      ? `${auth.user.nombre} (Aut. ${pinAuth.authorizedByName})`
+    : pinAuthCrear
+      ? `${auth.user.nombre} (Aut. ${pinAuthCrear.authorizedByName})`
       : auth.user.nombre;
 
   const action = String(body.action || '');
@@ -173,7 +80,7 @@ export async function POST(req: NextRequest) {
     // 1. CREAR LOTES NUEVOS (Producción, Compra o Stock Inicial)
     // ------------------------------------------------------------------
     if (action === 'crear') {
-      if (!hasAdminPrivilege) {
+      if (!hasCrearPrivilege) {
         return NextResponse.json(
           { error: 'Crear lotes de inventario requiere permisos o PIN de Administrador.' },
           { status: 403 }
@@ -231,9 +138,13 @@ export async function POST(req: NextRequest) {
         created.push(lote);
       }
 
-      return NextResponse.json({
+      const res = NextResponse.json({
         lotes: isAdmin ? created : stripSensitive(created),
       });
+      if (!isAdmin && pinAuthCrear) {
+        clearPinAuthCookie(res);
+      }
+      return res;
     }
 
     // ------------------------------------------------------------------
@@ -390,428 +301,55 @@ export async function POST(req: NextRequest) {
     }
 
     // ------------------------------------------------------------------
-    // 3. RESTAURAR STOCK AL ANULAR UNA VENTA (devuelve a lotes exactos)
+    // 3. RESTAURAR STOCK AL ANULAR UNA VENTA (solo Admin; vendedores usan /api/ventas/anular)
     // ------------------------------------------------------------------
     if (action === 'restaurar_venta') {
-      if (!hasAdminPrivilege) {
+      if (!isAdmin) {
         return NextResponse.json(
-          { error: 'Anular una venta requiere autorización de Administrador.' },
+          { error: 'Acción exclusiva del Administrador. Usa /api/ventas/anular.' },
           { status: 403 }
         );
       }
 
-      const ventaId = String(body.venta_id || '').trim();
-      const condicion = (body.condicion || 'buen_estado') as
-        | 'buen_estado'
-        | 'arreglo'
-        | 'perdida_total';
-      const motivo = String(body.motivo || '').trim();
-      const numeroVentaFmt = String(body.numero_venta_fmt || '');
-      const numeroVenta = body.numero_venta || null;
-
-      const { data: detalles, error: detErr } = await supabase
-        .from('detalles_venta')
-        .select('*')
-        .eq('venta_id', ventaId);
-
-      if (detErr) throw detErr;
-
-      const { data: allSlices } = await supabase
-        .from('detalle_venta_lotes')
-        .select('*')
-        .eq('venta_id', ventaId);
-
-      const slicesByDetalle = new Map<string, any[]>();
-      for (const s of allSlices || []) {
-        const list = slicesByDetalle.get(s.detalle_venta_id) || [];
-        list.push(s);
-        slicesByDetalle.set(s.detalle_venta_id, list);
-      }
-
-      for (const item of detalles || []) {
-        if (!item.variante_id) continue;
-
-        const { data: varRow } = await supabase
-          .from('variantes')
-          .select('stock, producto_id, costo_unitario')
-          .eq('id', item.variante_id)
-          .maybeSingle();
-        if (!varRow) continue;
-
-        const stockAnterior = Number(varRow.stock) || 0;
-        const costoOriginal =
-          Number(item.costo_unitario) > 0
-            ? Number(item.costo_unitario)
-            : Number(varRow.costo_unitario) || 0;
-        const itemSlices = slicesByDetalle.get(item.id) || [];
-
-        if (condicion === 'buen_estado') {
-          if (itemSlices.length > 0) {
-            for (const s of itemSlices) {
-              const { data: loteRow } = await supabase
-                .from('lotes_inventario')
-                .select('cantidad_disponible')
-                .eq('id', s.lote_id)
-                .maybeSingle();
-
-              if (loteRow) {
-                await supabase
-                  .from('lotes_inventario')
-                  .update({
-                    cantidad_disponible:
-                      (Number(loteRow.cantidad_disponible) || 0) + (Number(s.cantidad) || 0),
-                  })
-                  .eq('id', s.lote_id);
-              }
-            }
-
-            await recalcularVarianteDesdeLotes(supabase, item.variante_id);
-            const { data: freshVar } = await supabase
-              .from('variantes')
-              .select('stock')
-              .eq('id', item.variante_id)
-              .maybeSingle();
-
-            await supabase.from('movimientos_inventario').insert({
-              variante_id: item.variante_id,
-              producto_id: varRow.producto_id,
-              producto_nombre: item.nombre_producto,
-              talla: item.talla,
-              tipo: 'entrada_anulacion',
-              cantidad: item.cantidad,
-              stock_anterior: stockAnterior,
-              stock_nuevo: freshVar?.stock ?? stockAnterior + item.cantidad,
-              motivo: `Anulación venta ${numeroVentaFmt}: ${motivo}`,
-              usuario_id: auth.user.id,
-              usuario_nombre: body.admin_actor || actorNombre,
-              lote_id: itemSlices.length === 1 ? itemSlices[0].lote_id : null,
-              codigo_lote: itemSlices.length === 1 ? itemSlices[0].codigo_lote : 'FIFO',
-              costo_unitario: costoOriginal,
-              costo_total: Math.round(costoOriginal * item.cantidad * 100) / 100,
-            });
-          } else {
-            // Venta previa a lotes: crear lote de devolución con su costo original
-            await supabase.rpc('crear_lote_inventario', {
-              p_variante_id: item.variante_id,
-              p_producto_id: varRow.producto_id,
-              p_producto_nombre: item.nombre_producto,
-              p_talla: item.talla,
-              p_cantidad: item.cantidad,
-              p_costo_unitario: costoOriginal,
-              p_anio_lote: new Date().getFullYear(),
-              p_origen: 'devolucion',
-              p_referencia: `Anulación ${numeroVentaFmt}`,
-              p_tipo_kardex: 'entrada_anulacion',
-              p_motivo: `Anulación venta ${numeroVentaFmt}: ${motivo}`,
-              p_usuario_id: auth.user.id,
-              p_usuario_nombre: body.admin_actor || actorNombre,
-            });
-          }
-        } else {
-          const estadoRev = condicion === 'arreglo' ? 'pendiente_arreglo' : 'perdida_total';
-          const singleLote = itemSlices.length === 1 ? itemSlices[0] : null;
-          await supabase.from('prendas_revision').insert({
-            venta_id: ventaId,
-            numero_venta: numeroVenta,
-            variante_id: item.variante_id,
-            producto_id: varRow.producto_id,
-            lote_id: singleLote?.lote_id || item.lote_id || null,
-            codigo_lote: singleLote?.codigo_lote || item.codigo_lote || null,
-            producto_nombre: item.nombre_producto,
-            talla: item.talla,
-            cantidad: item.cantidad,
-            costo_unitario: costoOriginal,
-            estado: estadoRev,
-            motivo: `Anulación ${numeroVentaFmt}: ${motivo}`,
-            registrado_por: body.admin_actor || actorNombre,
-            resuelto_por: condicion === 'perdida_total' ? body.admin_actor || actorNombre : null,
-            resuelto_at: condicion === 'perdida_total' ? new Date().toISOString() : null,
-          });
-
-          await supabase.from('movimientos_inventario').insert({
-            variante_id: item.variante_id,
-            producto_id: varRow.producto_id,
-            producto_nombre: item.nombre_producto,
-            talla: item.talla,
-            tipo: condicion === 'arreglo' ? 'devolucion_arreglo' : 'devolucion_merma',
-            cantidad: 0,
-            stock_anterior: stockAnterior,
-            stock_nuevo: stockAnterior,
-            motivo: `Anulación ${numeroVentaFmt} (${condicion === 'arreglo' ? 'Para arreglo' : 'Pérdida total'}): ${motivo}`,
-            usuario_id: auth.user.id,
-            usuario_nombre: body.admin_actor || actorNombre,
-            lote_id: singleLote?.lote_id || item.lote_id || null,
-            codigo_lote: singleLote?.codigo_lote || item.codigo_lote || null,
-            costo_unitario: costoOriginal,
-            costo_total: Math.round(costoOriginal * item.cantidad * 100) / 100,
-          });
-        }
-      }
+      await restaurarVentaInventarioServer(supabase, {
+        ventaId: String(body.venta_id || '').trim(),
+        condicion: (body.condicion || 'buen_estado') as
+          | 'buen_estado'
+          | 'arreglo'
+          | 'perdida_total',
+        motivo: String(body.motivo || '').trim(),
+        numeroVentaFmt: String(body.numero_venta_fmt || ''),
+        numeroVenta: body.numero_venta || null,
+        usuarioId: auth.user.id,
+        actorNombre: body.admin_actor || actorNombre,
+      });
 
       return NextResponse.json({ ok: true });
     }
 
     // ------------------------------------------------------------------
-    // 4. PROCESAR CAMBIO O DEVOLUCIÓN (reingresa costo original / descuenta reemplazo por lote o FIFO)
+    // 4. PROCESAR CAMBIO O DEVOLUCIÓN (solo Admin; vendedores usan /api/ventas/ajuste)
     // ------------------------------------------------------------------
     if (action === 'procesar_ajuste_venta') {
-      if (!hasAdminPrivilege) {
+      if (!isAdmin) {
         return NextResponse.json(
-          { error: 'Cambios y devoluciones requieren autorización de Administrador.' },
+          { error: 'Acción exclusiva del Administrador. Usa /api/ventas/ajuste.' },
           { status: 403 }
         );
       }
 
-      const ventaId = String(body.venta_id || '').trim();
-      const ajusteId = String(body.ajuste_id || '').trim();
-      const modo = body.modo === 'cambio' ? 'cambio' : 'devolucion';
-      const numeroVenta = body.numero_venta || null;
-      const numVentaFmt = String(body.numero_venta_fmt || '');
-      const motivo = String(body.motivo || '').trim();
-      const autorizadorNombre = String(body.autorizado_por || actorNombre);
-      const autorizadorId = body.autorizado_por_id || auth.user.id;
-      const devueltos = Array.isArray(body.devueltos) ? body.devueltos : [];
-      const entregados = Array.isArray(body.entregados) ? body.entregados : [];
-
-      const { data: detallesVenta } = await supabase
-        .from('detalles_venta')
-        .select('*')
-        .eq('venta_id', ventaId);
-      const { data: slicesVenta } = await supabase
-        .from('detalle_venta_lotes')
-        .select('*')
-        .eq('venta_id', ventaId);
-
-      // Procesar prendas devueltas
-      for (const ret of devueltos) {
-        const varianteId = ret.variante_id || null;
-        const cantidad = Math.max(0, Math.floor(Number(ret.cantidad) || 0));
-        if (cantidad <= 0) continue;
-
-        let stockActual = 0;
-        let productoId = ret.producto_id || null;
-        let costoOriginal = 0;
-        let origLoteId: string | null = ret.lote_id || null;
-        let origCodigoLote: string | null = ret.codigo_lote || null;
-
-        const detMatch = (detallesVenta || []).find(
-          (d: any) =>
-            (varianteId && d.variante_id === varianteId) ||
-            (d.nombre_producto === ret.nombre_producto && d.talla === ret.talla)
-        );
-        if (detMatch) {
-          costoOriginal = Number(detMatch.costo_unitario) || 0;
-          if (!origLoteId && detMatch.lote_id) origLoteId = detMatch.lote_id;
-          if (!origCodigoLote && detMatch.codigo_lote) origCodigoLote = detMatch.codigo_lote;
-        }
-
-        const matchedSlices = detMatch
-          ? (slicesVenta || []).filter((s: any) => s.detalle_venta_id === detMatch.id)
-          : [];
-        if (!origLoteId && matchedSlices.length === 1) {
-          origLoteId = matchedSlices[0].lote_id;
-          origCodigoLote = matchedSlices[0].codigo_lote;
-        }
-
-        if (varianteId) {
-          const { data: varRow } = await supabase
-            .from('variantes')
-            .select('stock, producto_id, costo_unitario')
-            .eq('id', varianteId)
-            .maybeSingle();
-
-          if (varRow) {
-            stockActual = Number(varRow.stock) || 0;
-            productoId = varRow.producto_id || productoId;
-            if (costoOriginal <= 0) costoOriginal = Number(varRow.costo_unitario) || 0;
-          }
-        }
-
-        if (ret.condicion === 'buen_estado' && varianteId) {
-          if (origLoteId) {
-            const { data: loteRow } = await supabase
-              .from('lotes_inventario')
-              .select('cantidad_disponible, codigo_lote')
-              .eq('id', origLoteId)
-              .maybeSingle();
-
-            if (loteRow) {
-              await supabase
-                .from('lotes_inventario')
-                .update({
-                  cantidad_disponible: (Number(loteRow.cantidad_disponible) || 0) + cantidad,
-                })
-                .eq('id', origLoteId);
-
-              await recalcularVarianteDesdeLotes(supabase, varianteId);
-              const { data: freshVar } = await supabase
-                .from('variantes')
-                .select('stock')
-                .eq('id', varianteId)
-                .maybeSingle();
-
-              await supabase.from('movimientos_inventario').insert({
-                variante_id: varianteId,
-                producto_id: productoId,
-                producto_nombre: ret.nombre_producto,
-                talla: ret.talla,
-                tipo: modo === 'cambio' ? 'entrada_cambio' : 'entrada_devolucion',
-                cantidad,
-                stock_anterior: stockActual,
-                stock_nuevo: freshVar?.stock ?? stockActual + cantidad,
-                motivo: `${modo === 'cambio' ? 'Cambio' : 'Devolución'} ${numVentaFmt} (Buen estado) — ${motivo}`,
-                usuario_id: autorizadorId,
-                usuario_nombre: autorizadorNombre,
-                lote_id: origLoteId,
-                codigo_lote: loteRow.codigo_lote || origCodigoLote,
-                costo_unitario: costoOriginal,
-                costo_total: Math.round(costoOriginal * cantidad * 100) / 100,
-              });
-              continue;
-            }
-          }
-
-          await supabase.rpc('crear_lote_inventario', {
-            p_variante_id: varianteId,
-            p_producto_id: productoId,
-            p_producto_nombre: ret.nombre_producto,
-            p_talla: ret.talla,
-            p_cantidad: cantidad,
-            p_costo_unitario: costoOriginal,
-            p_anio_lote: new Date().getFullYear(),
-            p_origen: 'devolucion',
-            p_referencia: `${modo === 'cambio' ? 'Cambio' : 'Devolución'} ${numVentaFmt}`,
-            p_tipo_kardex: modo === 'cambio' ? 'entrada_cambio' : 'entrada_devolucion',
-            p_motivo: `${modo === 'cambio' ? 'Cambio' : 'Devolución'} ${numVentaFmt} (Buen estado) — ${motivo}`,
-            p_usuario_id: autorizadorId,
-            p_usuario_nombre: autorizadorNombre,
-          });
-        } else {
-          const estadoRevision =
-            ret.condicion === 'arreglo' ? 'pendiente_arreglo' : 'perdida_total';
-
-          await supabase.from('prendas_revision').insert({
-            venta_id: ventaId,
-            numero_venta: numeroVenta,
-            ajuste_id: ajusteId || null,
-            variante_id: varianteId,
-            producto_id: productoId || null,
-            lote_id: origLoteId,
-            codigo_lote: origCodigoLote,
-            producto_nombre: ret.nombre_producto,
-            talla: ret.talla,
-            cantidad,
-            costo_unitario: costoOriginal,
-            estado: estadoRevision,
-            motivo,
-            registrado_por: autorizadorNombre,
-            resuelto_por: ret.condicion === 'perdida_total' ? autorizadorNombre : null,
-            resuelto_at: ret.condicion === 'perdida_total' ? new Date().toISOString() : null,
-          });
-
-          if (varianteId) {
-            await supabase.from('movimientos_inventario').insert({
-              variante_id: varianteId,
-              producto_id: productoId,
-              producto_nombre: ret.nombre_producto,
-              talla: ret.talla,
-              tipo: ret.condicion === 'arreglo' ? 'devolucion_arreglo' : 'devolucion_merma',
-              cantidad: 0,
-              stock_anterior: stockActual,
-              stock_nuevo: stockActual,
-              motivo: `${ret.condicion === 'arreglo' ? 'Enviada a arreglo' : 'Pérdida total'} ${numVentaFmt} (${cantidad} ud.) — ${motivo}`,
-              usuario_id: autorizadorId,
-              usuario_nombre: autorizadorNombre,
-              lote_id: origLoteId,
-              codigo_lote: origCodigoLote,
-              costo_unitario: costoOriginal,
-              costo_total: Math.round(costoOriginal * cantidad * 100) / 100,
-            });
-          }
-        }
-      }
-
-      // Procesar prendas nuevas entregadas en el cambio
-      if (modo === 'cambio') {
-        for (const rep of entregados) {
-          const varianteId = rep.variante_id;
-          const cantidad = Math.max(0, Math.floor(Number(rep.cantidad) || 0));
-          if (!varianteId || cantidad <= 0) continue;
-
-          const { data: varRow } = await supabase
-            .from('variantes')
-            .select('stock, producto_id, costo_unitario')
-            .eq('id', varianteId)
-            .maybeSingle();
-          if (!varRow) continue;
-
-          const stockAnterior = Number(varRow.stock) || 0;
-          const fallbackCosto = Number(varRow.costo_unitario) || 0;
-          let loteIdUsado: string | null = null;
-          let codigoUsado: string | null = null;
-          let costoUnitUsado = fallbackCosto;
-          let costoTotalUsado = Math.round(fallbackCosto * cantidad * 100) / 100;
-
-          if (rep.lote_id) {
-            const { data: loteRow } = await supabase
-              .from('lotes_inventario')
-              .select('id, codigo_lote, cantidad_disponible, costo_unitario')
-              .eq('id', rep.lote_id)
-              .maybeSingle();
-
-            if (loteRow && (Number(loteRow.cantidad_disponible) || 0) >= cantidad) {
-              await supabase
-                .from('lotes_inventario')
-                .update({
-                  cantidad_disponible: (Number(loteRow.cantidad_disponible) || 0) - cantidad,
-                })
-                .eq('id', loteRow.id);
-              loteIdUsado = loteRow.id;
-              codigoUsado = loteRow.codigo_lote;
-              costoUnitUsado = Number(loteRow.costo_unitario) || 0;
-              costoTotalUsado = Math.round(costoUnitUsado * cantidad * 100) / 100;
-            } else {
-              const consumed = await consumirFifo(supabase, varianteId, cantidad, fallbackCosto);
-              loteIdUsado = consumed.firstLoteId;
-              codigoUsado = consumed.codigoResumen;
-              costoUnitUsado = consumed.costoUnitPromedio;
-              costoTotalUsado = consumed.costoTotal;
-            }
-          } else {
-            const consumed = await consumirFifo(supabase, varianteId, cantidad, fallbackCosto);
-            loteIdUsado = consumed.firstLoteId;
-            codigoUsado = consumed.codigoResumen;
-            costoUnitUsado = consumed.costoUnitPromedio;
-            costoTotalUsado = consumed.costoTotal;
-          }
-
-          const nuevoStock = Math.max(0, stockAnterior - cantidad);
-          await supabase
-            .from('variantes')
-            .update({ stock: nuevoStock })
-            .eq('id', varianteId);
-
-          await recalcularVarianteDesdeLotes(supabase, varianteId);
-
-          await supabase.from('movimientos_inventario').insert({
-            variante_id: varianteId,
-            producto_id: varRow.producto_id || rep.producto_id,
-            producto_nombre: rep.nombre_producto,
-            talla: rep.talla,
-            tipo: 'salida_cambio',
-            cantidad: -cantidad,
-            stock_anterior: stockAnterior,
-            stock_nuevo: nuevoStock,
-            motivo: `Entrega por cambio ${numVentaFmt}${codigoUsado ? ` [Lote ${codigoUsado}]` : ''} — ${motivo}`,
-            usuario_id: autorizadorId,
-            usuario_nombre: autorizadorNombre,
-            lote_id: loteIdUsado,
-            codigo_lote: codigoUsado,
-            costo_unitario: costoUnitUsado,
-            costo_total: costoTotalUsado,
-          });
-        }
-      }
+      await procesarAjusteVentaServer(supabase, {
+        ventaId: String(body.venta_id || '').trim(),
+        ajusteId: String(body.ajuste_id || '').trim(),
+        modo: body.modo === 'cambio' ? 'cambio' : 'devolucion',
+        numeroVenta: body.numero_venta || null,
+        numVentaFmt: String(body.numero_venta_fmt || ''),
+        motivo: String(body.motivo || '').trim(),
+        autorizadorNombre: String(body.autorizado_por || actorNombre),
+        autorizadorId: body.autorizado_por_id || auth.user.id,
+        devueltos: Array.isArray(body.devueltos) ? body.devueltos : [],
+        entregados: Array.isArray(body.entregados) ? body.entregados : [],
+      });
 
       return NextResponse.json({ ok: true });
     }

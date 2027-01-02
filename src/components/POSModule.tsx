@@ -1794,6 +1794,7 @@ export const POSModule: React.FC<POSModuleProps> = ({
         isOpen={showPinDescuentoModal}
         onClose={() => setShowPinDescuentoModal(false)}
         requiredRole="admin"
+        scope="descuento"
         title="Autorizar Descuento"
         description={`Esta venta tiene un descuento de ${formatCurrency(totalDescuentos)}. Solicita el PIN de Administrador para finalizar el cobro.`}
         onSuccess={() => {

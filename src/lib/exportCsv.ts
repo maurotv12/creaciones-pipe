@@ -10,7 +10,11 @@ export function exportToCsv(
 
   const escapeCell = (val: string | number | boolean | null | undefined): string => {
     if (val === null || val === undefined) return '';
-    const str = String(val).replace(/\r?\n/g, ' ');
+    let str = String(val).replace(/\r?\n/g, ' ');
+    // Neutralizar inyección de fórmulas en Excel solo para valores de texto
+    if (typeof val === 'string' && /^[=+\-@\t\r]/.test(str)) {
+      str = `'${str}`;
+    }
     if (str.includes('"') || str.includes(';') || str.includes(',')) {
       return `"${str.replace(/"/g, '""')}"`;
     }

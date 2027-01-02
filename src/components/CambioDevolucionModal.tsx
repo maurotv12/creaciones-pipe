@@ -465,67 +465,8 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
     const numVentaFmt = formatNumeroVenta(venta.numero_venta, venta.id);
     const autorizadorNombre =
       autorizador?.nombre || currentUser?.nombre || 'Administrador';
-    const registradoPorNombre = currentUser?.nombre || autorizadorNombre;
 
     try {
-      // 1. Verificar estado vigente de la venta
-      const { data: ventaCheck, error: ventaCheckErr } = await supabase
-        .from('ventas')
-        .select('estado')
-        .eq('id', venta.id)
-        .single();
-
-      if (ventaCheckErr) throw ventaCheckErr;
-      if (ventaCheck?.estado === 'anulada') {
-        alert('Esta venta ya fue anulada por completo desde otro dispositivo.');
-        onClose();
-        return;
-      }
-
-      // 2. Verificar stock real actual para prendas nuevas (considerando reingresos en buen estado de la misma variante)
-      const returnedGoodByVar = new Map<string, number>();
-      for (const ret of selectedReturns) {
-        if (ret.condicion === 'buen_estado' && ret.varianteId) {
-          returnedGoodByVar.set(
-            ret.varianteId,
-            (returnedGoodByVar.get(ret.varianteId) || 0) + ret.cantidad
-          );
-        }
-      }
-
-      if (modo === 'cambio') {
-        for (const rep of replacementItems) {
-          const { data: varRow, error: varErr } = await supabase
-            .from('variantes')
-            .select('id, stock, producto_id')
-            .eq('id', rep.varianteId)
-            .single();
-
-          if (varErr || !varRow) {
-            throw new Error(
-              `No se pudo verificar el stock de ${rep.nombreProducto} (Talla ${rep.talla}).`
-            );
-          }
-          const stockEfectivo =
-            (varRow.stock || 0) + (returnedGoodByVar.get(rep.varianteId) || 0);
-          if (stockEfectivo < rep.cantidad) {
-            throw new Error(
-              `Stock insuficiente para ${rep.nombreProducto} Talla ${rep.talla}. Disponible: ${stockEfectivo}.`
-            );
-          }
-        }
-      }
-
-      // 3. Determinar tipo de ajuste
-      const quedanUnidadesSinDevolver =
-        totalUnidadesDisponibles - totalUnidadesDevueltasAhora > 0;
-      const tipoAjuste: 'cambio' | 'devolucion_parcial' | 'devolucion_total' =
-        modo === 'cambio'
-          ? 'cambio'
-          : quedanUnidadesSinDevolver
-            ? 'devolucion_parcial'
-            : 'devolucion_total';
-
       const itemsDevueltosPayload: AjusteItemResumen[] = selectedReturns.map(
         (r) => ({
           variante_id: r.varianteId,
@@ -554,100 +495,40 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
             }))
           : [];
 
-      const metodoAjuste: 'efectivo' | 'transferencia' | 'ninguno' =
-        diferenciaMonto === 0 ? 'ninguno' : metodoPago;
-
-      // 4. Insertar registro maestro en ajustes_venta primero (si falta tabla en Supabase, abortar sin tocar stock)
-      const { data: ajusteData, error: ajusteErr } = await supabase
-        .from('ajustes_venta')
-        .insert({
-          venta_id: venta.id,
-          numero_venta: venta.numero_venta || null,
-          sesion_caja_id: sesionActiva?.id || null,
-          tipo: tipoAjuste,
-          items_devueltos: itemsDevueltosPayload,
-          items_entregados: itemsEntregadosPayload,
-          diferencia_monto: diferenciaMonto,
-          metodo_pago: metodoAjuste,
-          motivo: `${motivo.trim()}${cambioManoAMano && modo === 'cambio' ? ' [Mano a mano $0]' : ''}`,
-          autorizado_por: autorizadorNombre,
-          registrado_por: registradoPorNombre,
-        })
-        .select()
-        .single();
-
-      if (ajusteErr) {
-        if (
-          ajusteErr.code === '42P01' ||
-          ajusteErr.message?.includes('ajustes_venta')
-        ) {
-          throw new Error(
-            'Aún falta ejecutar la migración SQL de la Sección 16 en Supabase para habilitar la tabla ajustes_venta.'
-          );
-        }
-        throw ajusteErr;
-      }
-
-      // 5 y 6. Procesar devoluciones (reingreso al lote/costo original o revisión/merma)
-      //        y salidas por cambio (lote exacto escaneado o FIFO automático) con Kardex valorizado
-      const invRes = await fetch('/api/inventario/lotes', {
+      const res = await fetch('/api/ventas/ajuste', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'procesar_ajuste_venta',
           venta_id: venta.id,
-          ajuste_id: ajusteData.id,
           modo,
-          numero_venta: venta.numero_venta || null,
-          numero_venta_fmt: numVentaFmt,
+          cambio_mano_a_mano: cambioManoAMano && modo === 'cambio',
+          metodo_pago: metodoPago,
           motivo: motivo.trim(),
-          autorizado_por: autorizadorNombre,
-          autorizado_por_id: autorizador?.id || currentUser?.id,
+          sesion_caja_activa_id: sesionActiva?.id || null,
           devueltos: itemsDevueltosPayload,
           entregados: itemsEntregadosPayload,
         }),
       });
-      if (!invRes.ok) {
-        const invJson = await invRes.json().catch(() => ({}));
-        console.warn('Aviso al procesar lotes del ajuste de venta:', invJson?.error);
-      }
 
-      // 7. Registrar movimiento físico en la caja actual abierta si hubo efectivo
-      if (diferenciaMonto !== 0 && metodoPago === 'efectivo' && sesionActiva) {
-        if (diferenciaMonto > 0) {
-          await supabase.from('movimientos_caja').insert({
-            sesion_id: sesionActiva.id,
-            tipo: 'ingreso',
-            concepto: `Excedente cambio ${numVentaFmt} (${motivo.trim()})`,
-            monto: diferenciaMonto,
-          });
-        } else {
-          await supabase.from('movimientos_caja').insert({
-            sesion_id: sesionActiva.id,
-            tipo: 'egreso',
-            concepto: `Devolución ${modo === 'cambio' ? 'saldo cambio' : 'dinero'} ${numVentaFmt} (${motivo.trim()})`,
-            monto: Math.abs(diferenciaMonto),
-          });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 409 && String(json?.error || '').toLowerCase().includes('anulada')) {
+          alert(json.error);
+          onClose();
+          return;
         }
+        throw new Error(json?.error || 'No se pudo procesar el cambio o devolución.');
       }
 
-      // 8. Actualizar estado de la venta original
-      const nuevoEstadoVenta =
-        modo === 'cambio'
-          ? 'con_cambio'
-          : quedanUnidadesSinDevolver
-            ? 'devolucion_parcial'
-            : 'devolucion_total';
-
-      await supabase
-        .from('ventas')
-        .update({ estado: nuevoEstadoVenta })
-        .eq('id', venta.id);
+      const difServer = Number(json.diferenciaMonto) || 0;
+      const tipoServer = json.tipoAjuste || (modo === 'cambio' ? 'cambio' : 'devolucion_parcial');
+      const metodoServer = json.metodoAjuste || 'ninguno';
+      const autorizadorServer = json.autorizadoPor || autorizadorNombre;
 
       const resumenTexto =
         modo === 'cambio'
           ? `Cambio ${numVentaFmt}: Devuelve ${selectedReturns.map((r) => `${r.cantidad}x ${r.nombreProducto} (T.${r.talla})`).join(', ')} -> Lleva ${replacementItems.map((i) => `${i.cantidad}x ${i.nombreProducto} (T.${i.talla})`).join(', ')}`
-          : `Devolución ${numVentaFmt}: ${selectedReturns.map((r) => `${r.cantidad}x ${r.nombreProducto} (T.${r.talla})`).join(', ')} (${formatCurrency(Math.abs(diferenciaMonto))})`;
+          : `Devolución ${numVentaFmt}: ${selectedReturns.map((r) => `${r.cantidad}x ${r.nombreProducto} (T.${r.talla})`).join(', ')} (${formatCurrency(Math.abs(difServer))})`;
 
       const ticketAjuste: TicketData = {
         tipo: 'ajuste_venta',
@@ -656,7 +537,7 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
         fecha: new Date().toISOString(),
         clienteNombre: venta.cliente_nombre || undefined,
         clienteTelefono: venta.cliente_telefono || undefined,
-        ajusteTipo: tipoAjuste,
+        ajusteTipo: tipoServer,
         ajusteDevueltos: selectedReturns.map(
           (r) => `${r.cantidad}x ${r.nombreProducto} (T.${r.talla})`
         ),
@@ -666,10 +547,10 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
                 (i) => `${i.cantidad}x ${i.nombreProducto} (T.${i.talla})`
               )
             : [],
-        ajusteDiferencia: diferenciaMonto,
-        ajusteMetodo: metodoAjuste,
+        ajusteDiferencia: difServer,
+        ajusteMetodo: metodoServer,
         ajusteMotivo: motivo.trim(),
-        ajusteAutorizadoPor: autorizadorNombre,
+        ajusteAutorizadoPor: autorizadorServer,
       };
 
       onSuccess(resumenTexto, ticketAjuste);
@@ -1214,6 +1095,7 @@ export const CambioDevolucionModal: React.FC<CambioDevolucionModalProps> = ({
         isOpen={showPinModal}
         onClose={() => setShowPinModal(false)}
         requiredRole="admin"
+        scope="ajuste_venta"
         title="Autorizar Cambio / Devolución"
         description={`Se requiere PIN de Administrador para autorizar este ajuste en la venta ${numVentaLabel}.`}
         onSuccess={(authorizedUser) => executeConfirmacion(authorizedUser)}

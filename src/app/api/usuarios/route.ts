@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     const email = body.email ? String(body.email).trim().toLowerCase() : null;
     const telefono = body.telefono ? String(body.telefono).trim() : null;
     const documento = body.documento ? String(body.documento).trim() : null;
-    const pin = body.pin ? String(body.pin).trim() : '0000';
+    const pin = body.pin ? String(body.pin).trim() : '';
 
     if (!nombre || !username || !password) {
       return NextResponse.json(
@@ -72,7 +72,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (pin && !/^\d{4}$/.test(pin)) {
+    if (rol === 'admin') {
+      if (!/^\d{4}$/.test(pin)) {
+        return NextResponse.json(
+          { error: 'Los Administradores deben tener un PIN exprés explícito de 4 dígitos numéricos.' },
+          { status: 400 }
+        );
+      }
+      if (pin === '0000') {
+        return NextResponse.json(
+          { error: 'Por seguridad, el PIN de Administrador no puede ser 0000.' },
+          { status: 400 }
+        );
+      }
+    } else if (pin && !/^\d{4}$/.test(pin)) {
       return NextResponse.json(
         { error: 'El PIN rápido debe ser de exactamente 4 dígitos numéricos.' },
         { status: 400 }
@@ -95,7 +108,7 @@ export async function POST(req: NextRequest) {
     }
 
     const password_hash = await bcrypt.hash(password, 10);
-    const pin_hash = await bcrypt.hash(pin || '0000', 10);
+    const pin_hash = pin ? await bcrypt.hash(pin, 10) : null;
 
     const { data, error } = await supabase
       .from('usuarios')

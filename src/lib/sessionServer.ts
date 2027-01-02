@@ -28,10 +28,13 @@ export interface SessionPayload {
   exp: number;
 }
 
+export type PinAuthScope = 'descuento' | 'anulacion' | 'ajuste_venta' | 'inventario_crear';
+
 export interface PinAuthPayload {
   grantedToUserId: string;
   authorizedByUserId: string;
   authorizedByName: string;
+  scope: PinAuthScope;
   iat: number;
   exp: number;
 }
@@ -150,13 +153,15 @@ export function clearSessionCookie(res: NextResponse): void {
 export function createPinAuthToken(
   grantedToUserId: string,
   authorizedByUserId: string,
-  authorizedByName: string
+  authorizedByName: string,
+  scope: PinAuthScope
 ): string {
   const now = Date.now();
   const payload: PinAuthPayload = {
     grantedToUserId,
     authorizedByUserId,
     authorizedByName,
+    scope,
     iat: now,
     exp: now + PIN_AUTH_TIMEOUT_MS,
   };
@@ -167,7 +172,8 @@ export function createPinAuthToken(
 
 export function verifyPinAuthToken(
   token: string | undefined | null,
-  expectedUserId: string
+  expectedUserId: string,
+  requiredScope?: PinAuthScope
 ): PinAuthPayload | null {
   if (!token || !token.includes('.')) return null;
   try {
@@ -186,6 +192,8 @@ export function verifyPinAuthToken(
     if (
       !payload.grantedToUserId ||
       payload.grantedToUserId !== expectedUserId ||
+      !payload.scope ||
+      (requiredScope && payload.scope !== requiredScope) ||
       !payload.exp ||
       Date.now() > payload.exp
     ) {
@@ -195,6 +203,17 @@ export function verifyPinAuthToken(
   } catch {
     return null;
   }
+}
+
+export function clearPinAuthCookie(res: NextResponse): void {
+  res.cookies.set({
+    name: PIN_AUTH_COOKIE_NAME,
+    value: '',
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 0,
+  });
 }
 
 export function setPinAuthCookie(res: NextResponse, req: NextRequest, token: string): void {

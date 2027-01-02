@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  clearPinAuthCookie,
   getAuthenticatedUser,
   getServerSupabase,
   PIN_AUTH_COOKIE_NAME,
@@ -57,6 +58,9 @@ const ALLOWED_TABLES = new Set([
   'gastos_fijos',
   'lotes_inventario',
   'detalle_venta_lotes',
+  'presupuestos_mensuales',
+  'presupuesto_items_lote',
+  'gastos_fijos_ejecucion',
 ]);
 
 const ADMIN_ONLY_TABLES = new Set([
@@ -67,6 +71,26 @@ const ADMIN_ONLY_TABLES = new Set([
   'gastos_fijos',
   'detalle_venta_lotes',
   'pedidos_confeccion',
+  'presupuestos_mensuales',
+  'presupuesto_items_lote',
+  'gastos_fijos_ejecucion',
+]);
+
+const ADMIN_ONLY_EMBED_TABLES = new Set([
+  ...Array.from(ADMIN_ONLY_TABLES),
+  'movimientos_inventario',
+  'prendas_revision',
+  'sesiones_caja',
+  'movimientos_caja',
+  'abonos',
+]);
+
+const VALID_CATEGORIAS_EGRESO = new Set([
+  'gasto_operativo',
+  'compra_insumos',
+  'pago_gasto_fijo',
+  'retiro_socio',
+  'devolucion',
 ]);
 
 const SENSITIVE_COLUMNS_FOR_VENDEDOR = new Set([
@@ -148,8 +172,8 @@ export async function POST(req: NextRequest) {
 
   const isAdmin = auth.user.rol === 'admin';
   const pinCookie = req.cookies.get(PIN_AUTH_COOKIE_NAME)?.value;
-  const pinAuth = verifyPinAuthToken(pinCookie, auth.user.id);
-  const hasAdminPrivilege = isAdmin || Boolean(pinAuth);
+  const inventarioPinAuth = verifyPinAuthToken(pinCookie, auth.user.id, 'inventario_crear');
+  const hasInventarioPin = isAdmin || Boolean(inventarioPinAuth);
 
   // Validar select si viene especificado
   if (body.select !== undefined) {
@@ -158,7 +182,7 @@ export async function POST(req: NextRequest) {
     }
     if (!isAdmin) {
       const lowerSel = body.select.toLowerCase();
-      for (const restricted of Array.from(ADMIN_ONLY_TABLES)) {
+      for (const restricted of Array.from(ADMIN_ONLY_EMBED_TABLES)) {
         if (lowerSel.includes(restricted)) {
           return forbidden('Acceso exclusivo de Administrador.');
         }
@@ -166,7 +190,7 @@ export async function POST(req: NextRequest) {
     }
   }
 
-  // Validar filtros básicos
+  // Validar filtros básicos y bloquear oráculos de costos para no-admin
   const filters = Array.isArray(body.filters) ? body.filters : [];
   for (const f of filters) {
     if (!isValidColumn(f.column)) {
@@ -174,6 +198,18 @@ export async function POST(req: NextRequest) {
         { data: null, error: { message: 'Columna de filtro inválida.', code: '400' } },
         { status: 400 }
       );
+    }
+    if (!isAdmin && SENSITIVE_COLUMNS_FOR_VENDEDOR.has(f.column)) {
+      return forbidden('No tienes permisos para filtrar por columnas confidenciales.');
+    }
+  }
+
+  // Bloquear ordenamiento por columnas confidenciales para no-admin
+  if (!isAdmin && Array.isArray(body.orders)) {
+    for (const ord of body.orders) {
+      if (ord?.column && SENSITIVE_COLUMNS_FOR_VENDEDOR.has(ord.column)) {
+        return forbidden('No tienes permisos para ordenar por columnas confidenciales.');
+      }
     }
   }
 
@@ -209,7 +245,7 @@ export async function POST(req: NextRequest) {
 
   // 3. Colegios y Productos
   if (table === 'colegios' || table === 'productos') {
-    if (action === 'insert' && !hasAdminPrivilege) {
+    if (action === 'insert' && !hasInventarioPin) {
       return forbidden('Crear colegios o prendas requiere permisos o PIN de Administrador.');
     }
     if ((action === 'update' || action === 'delete') && !isAdmin) {
@@ -219,9 +255,11 @@ export async function POST(req: NextRequest) {
 
   // 4. Variantes (precios, costos, stock, QR)
   if (table === 'variantes') {
-    if (action === 'delete' && !isAdmin) return forbidden();
+    if ((action === 'update' || action === 'delete') && !isAdmin) {
+      return forbidden('Solo el Administrador puede modificar o eliminar tallas, precios, costos o stock.');
+    }
     if (action === 'insert') {
-      if (!hasAdminPrivilege) {
+      if (!hasInventarioPin) {
         return forbidden('Agregar tallas requiere permisos o PIN de Administrador.');
       }
       if (!isAdmin && payload) {
@@ -231,24 +269,14 @@ export async function POST(req: NextRequest) {
         });
       }
     }
-    if (action === 'update' && !isAdmin) {
-      if (!hasAdminPrivilege) {
-        return forbidden('Modificar stock, precios o tallas requiere autorización de Administrador.');
-      }
-      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-        return forbidden();
-      }
-      const keys = Object.keys(payload);
-      const allowedKeys = new Set(['stock', 'codigo_qr']);
-      if (keys.length === 0 || keys.some((k) => !allowedKeys.has(k))) {
-        return forbidden('Solo el Administrador puede modificar precios, costos o tallas.');
-      }
-    }
   }
 
   // 5. Sesiones de Caja
   if (table === 'sesiones_caja') {
     if (action === 'delete') return forbidden();
+    if (action === 'update' && !isAdmin) {
+      return forbidden('El cierre de caja debe realizarse a través de /api/caja/cerrar.');
+    }
     if (!isAdmin && action === 'select') {
       // Un vendedor solo puede consultar sus propias sesiones de caja
       filters.push({ op: 'eq', column: 'usuario_id', value: auth.user.id });
@@ -261,86 +289,136 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const montoApertura = Number(payload.monto_apertura);
+      if (!Number.isFinite(montoApertura) || montoApertura < 0) {
+        return NextResponse.json(
+          { data: null, error: { message: 'El monto de apertura debe ser un número válido mayor o igual a 0.', code: '400' } },
+          { status: 400 }
+        );
+      }
+
       const targetUserId = isAdmin ? payload.usuario_id || auth.user.id : auth.user.id;
       const targetUserName = isAdmin
         ? payload.usuario_nombre || auth.user.nombre
         : auth.user.nombre;
 
       payload = {
-        ...payload,
         usuario_id: targetUserId,
         usuario_nombre: targetUserName,
+        monto_apertura: montoApertura,
+        estado: 'abierta',
+        fecha_apertura: new Date().toISOString(),
       };
 
-      const estadoNuevo = payload.estado ?? 'abierta';
-      if (estadoNuevo === 'abierta') {
-        const { data: abiertaExistente } = await supabase
-          .from('sesiones_caja')
-          .select('id')
-          .eq('usuario_id', targetUserId)
-          .eq('estado', 'abierta')
-          .limit(1)
-          .maybeSingle();
+      const { data: abiertaExistente } = await supabase
+        .from('sesiones_caja')
+        .select('id')
+        .eq('usuario_id', targetUserId)
+        .eq('estado', 'abierta')
+        .limit(1)
+        .maybeSingle();
 
-        if (abiertaExistente) {
-          return NextResponse.json(
-            {
-              data: null,
-              error: {
-                message: 'Ya tienes un turno de caja abierto. Se cargará tu turno actual.',
-                code: '23505',
-              },
+      if (abiertaExistente) {
+        return NextResponse.json(
+          {
+            data: null,
+            error: {
+              message: 'Ya tienes un turno de caja abierto. Se cargará tu turno actual.',
+              code: '23505',
             },
-            { status: 409 }
-          );
-        }
+          },
+          { status: 409 }
+        );
       }
-    }
-    if (!isAdmin && action === 'update') {
-      // Un vendedor solo puede cerrar/actualizar su propia sesión de caja
-      filters.push({ op: 'eq', column: 'usuario_id', value: auth.user.id });
     }
   }
 
   // 6. Movimientos de Caja
   if (table === 'movimientos_caja') {
     if (action === 'update' || action === 'delete') return forbidden();
-    if (!isAdmin && action === 'insert') {
-      const sesionId = payload?.sesion_id;
+    if (!isAdmin && action === 'select') {
+      const { data: misSesiones } = await supabase
+        .from('sesiones_caja')
+        .select('id')
+        .eq('usuario_id', auth.user.id);
+      const sessionIds = (misSesiones || []).map((s: any) => s.id).filter(Boolean);
+      if (sessionIds.length === 0) {
+        return NextResponse.json({ data: [], error: null, count: 0 });
+      }
+      filters.push({ op: 'in', column: 'sesion_id', value: sessionIds });
+    }
+    if (action === 'insert') {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return NextResponse.json(
+          { data: null, error: { message: 'Datos de movimiento de caja inválidos.', code: '400' } },
+          { status: 400 }
+        );
+      }
+      const sesionId = String(payload.sesion_id || '').trim();
+      const tipo = payload.tipo;
+      const concepto = String(payload.concepto || '').trim();
+      const monto = Number(payload.monto);
+      const categoriaEgreso = payload.categoria_egreso;
+
       if (!sesionId) {
         return forbidden('Debes especificar una sesión de caja válida.');
       }
+      if (tipo !== 'ingreso' && tipo !== 'egreso') {
+        return NextResponse.json(
+          { data: null, error: { message: 'Tipo de movimiento de caja inválido.', code: '400' } },
+          { status: 400 }
+        );
+      }
+      if (!concepto) {
+        return NextResponse.json(
+          { data: null, error: { message: 'El concepto del movimiento es obligatorio.', code: '400' } },
+          { status: 400 }
+        );
+      }
+      if (!Number.isFinite(monto) || monto <= 0) {
+        return NextResponse.json(
+          { data: null, error: { message: 'El monto debe ser un número mayor a 0.', code: '400' } },
+          { status: 400 }
+        );
+      }
+      if (categoriaEgreso !== undefined && !VALID_CATEGORIAS_EGRESO.has(String(categoriaEgreso))) {
+        return NextResponse.json(
+          { data: null, error: { message: 'Categoría de egreso inválida.', code: '400' } },
+          { status: 400 }
+        );
+      }
+
       const { data: ses } = await supabase
         .from('sesiones_caja')
         .select('id, usuario_id, estado')
         .eq('id', sesionId)
         .maybeSingle();
-      if (!ses || ses.usuario_id !== auth.user.id || ses.estado !== 'abierta') {
+
+      if (!ses || ses.estado !== 'abierta') {
+        return forbidden('Solo puedes registrar movimientos en una caja abierta.');
+      }
+      if (!isAdmin && ses.usuario_id !== auth.user.id) {
         return forbidden('Solo puedes registrar movimientos en tu propia caja abierta.');
       }
+
+      payload = {
+        sesion_id: sesionId,
+        tipo,
+        concepto,
+        monto,
+        ...(categoriaEgreso !== undefined ? { categoria_egreso: categoriaEgreso } : {}),
+      };
     }
   }
 
-  // 7. Ventas (las inserciones solo se permiten vía /api/pos/venta transaccional)
+  // 7. Ventas (las inserciones vía /api/pos/venta; anulaciones/ajustes vía endpoints dedicados)
   if (table === 'ventas') {
     if (action === 'insert') {
       return forbidden('Las ventas solo pueden registrarse a través de /api/pos/venta.');
     }
     if (action === 'delete') return forbidden();
-    if (action === 'update') {
-      if (!hasAdminPrivilege) {
-        return forbidden('Anular o modificar una venta requiere autorización de Administrador.');
-      }
-      if (!isAdmin) {
-        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-          return forbidden();
-        }
-        const allowedKeys = new Set(['estado', 'motivo_anulacion', 'anulada_at', 'anulada_por']);
-        const keys = Object.keys(payload);
-        if (keys.length === 0 || keys.some((k) => !allowedKeys.has(k))) {
-          return forbidden('Solo el Administrador puede modificar otros campos de una venta.');
-        }
-      }
+    if (action === 'update' && !isAdmin) {
+      return forbidden('Anular o modificar una venta debe realizarse a través de los endpoints autorizados.');
     }
   }
 
@@ -352,23 +430,20 @@ export async function POST(req: NextRequest) {
     if (action === 'update' || action === 'delete') return forbidden();
   }
 
-  // 9. Ajustes de Venta (cambios y devoluciones)
+  // 9. Ajustes de Venta (cambios y devoluciones solo vía /api/ventas/ajuste)
   if (table === 'ajustes_venta') {
     if (action === 'update' || action === 'delete') return forbidden();
-    if (action === 'insert' && !hasAdminPrivilege) {
-      return forbidden('Registrar cambios o devoluciones requiere PIN de Administrador.');
+    if (action === 'insert' && !isAdmin) {
+      return forbidden('Registrar cambios o devoluciones debe realizarse a través de /api/ventas/ajuste.');
     }
   }
 
-  // 10. Prendas en Revisión / Arreglo
+  // 10. Prendas en Revisión / Arreglo (exclusivo de Administrador)
   if (table === 'prendas_revision') {
-    if (action === 'delete') return forbidden();
-    if ((action === 'select' || action === 'update') && !isAdmin) {
+    if (!isAdmin) {
       return forbidden('La bandeja de revisión y arreglos es exclusiva del Administrador.');
     }
-    if (action === 'insert' && !hasAdminPrivilege) {
-      return forbidden('Registrar prendas en revisión requiere autorización de Administrador.');
-    }
+    if (action === 'delete') return forbidden();
   }
 
   // 11. Pedidos de Confección (exclusivo de Administrador; también cubierto por ADMIN_ONLY_TABLES)
@@ -398,17 +473,44 @@ export async function POST(req: NextRequest) {
   // 13. Clientes
   if (table === 'clientes') {
     if (action === 'delete' && !isAdmin) return forbidden();
+    if (!isAdmin && action === 'update') {
+      const hasIdEq = filters.some((f) => f.op === 'eq' && f.column === 'id' && Boolean(f.value));
+      if (!hasIdEq) {
+        return forbidden('Actualizar un cliente requiere especificar su ID exacto.');
+      }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return NextResponse.json(
+          { data: null, error: { message: 'Datos de cliente inválidos.', code: '400' } },
+          { status: 400 }
+        );
+      }
+      const allowedClienteKeys = new Set([
+        'nombre',
+        'telefono',
+        'notas',
+        'total_compras',
+        'ultima_compra_at',
+      ]);
+      const cleanPayload: Record<string, any> = {};
+      for (const [k, v] of Object.entries(payload)) {
+        if (allowedClienteKeys.has(k)) cleanPayload[k] = v;
+      }
+      if (Object.keys(cleanPayload).length === 0) {
+        return NextResponse.json(
+          { data: null, error: { message: 'No hay campos permitidos para actualizar.', code: '400' } },
+          { status: 400 }
+        );
+      }
+      payload = cleanPayload;
+    }
   }
 
-  // 14. Movimientos de Inventario (Kardex)
+  // 14. Movimientos de Inventario (Kardex exclusivo de Administrador)
   if (table === 'movimientos_inventario') {
-    if (action === 'update' || action === 'delete') return forbidden();
-    if (action === 'insert' && !hasAdminPrivilege) {
-      return forbidden('Registrar movimientos de inventario requiere permisos o PIN de Administrador.');
-    }
-    if (action === 'select' && !isAdmin) {
+    if (!isAdmin) {
       return forbidden('El historial Kardex es exclusivo del Administrador.');
     }
+    if (action === 'update' || action === 'delete') return forbidden();
   }
 
   // 15. Lotes de Inventario (lectura autenticada sin costos para vendedor; mutaciones solo Admin vía API dedicada)
@@ -510,11 +612,15 @@ export async function POST(req: NextRequest) {
     }
 
     const safeData = isAdmin ? data : stripSensitiveFields(data);
-    return NextResponse.json({
+    const res = NextResponse.json({
       data: safeData,
       error: null,
       count: count ?? null,
     });
+    if (!isAdmin && table === 'colegios' && action === 'insert' && inventarioPinAuth) {
+      clearPinAuthCookie(res);
+    }
+    return res;
   } catch (err: any) {
     return NextResponse.json(
       {

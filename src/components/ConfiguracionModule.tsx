@@ -37,6 +37,18 @@ export const ConfiguracionModule: React.FC<ConfiguracionModuleProps> = ({
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
+  // Sincronizar campos del formulario si `config` llega después del montaje inicial
+  useEffect(() => {
+    if (!config) return;
+    setNombreNegocio(config.nombre_negocio || 'Creaciones Pipe');
+    setTelefonoWhatsApp(config.telefono_whatsapp || '');
+    setDireccion(config.direccion || '');
+    setMensajeTicket(
+      config.mensaje_ticket || '¡Gracias por su compra! Uniformes de calidad.'
+    );
+    setAnchoPapel(config.ancho_papel_mm || 58);
+  }, [config]);
+
   // Ticket de prueba para la ticketera
   const [testTicket, setTestTicket] = useState<TicketData | null>(null);
 

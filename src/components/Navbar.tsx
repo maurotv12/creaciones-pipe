@@ -217,7 +217,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           className={
             isAdmin
               ? 'flex items-stretch h-16 overflow-x-auto no-scrollbar px-1'
-              : 'grid grid-cols-5 h-16'
+              : 'grid grid-cols-4 h-16'
           }
         >
           {navItems.map((item) => {

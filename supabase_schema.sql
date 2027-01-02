@@ -1660,6 +1660,133 @@ ALTER TABLE movimientos_caja
 ALTER TABLE configuracion_negocio
     ADD COLUMN IF NOT EXISTS volumen_anual_objetivo INT DEFAULT 1200;
 
+-- ==========================================================
+-- 27. MÓDULO DE PRESUPUESTO ANUAL (METAS MENSUALES, PLAN POR LOTES
+--     Y EJECUCIÓN REAL DE GASTOS FIJOS / RECIBOS PÚBLICOS)
+-- RLS cerrada sin políticas públicas (acceso solo Admin vía /api/db).
+-- ==========================================================
+CREATE TABLE IF NOT EXISTS presupuestos_mensuales (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    anio INT NOT NULL,
+    mes INT NOT NULL CHECK (mes >= 0 AND mes <= 11),
+    utilidad_objetivo_mensual NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (utilidad_objetivo_mensual >= 0),
+    sueldo_dueno_presupuestado NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (sueldo_dueno_presupuestado >= 0),
+    gastos_caja_presupuestados NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (gastos_caja_presupuestados >= 0),
+    ingresos_extra_presupuestados NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (ingresos_extra_presupuestados >= 0),
+    margen_extra_pct NUMERIC(5, 2) NOT NULL DEFAULT 45 CHECK (margen_extra_pct >= 0 AND margen_extra_pct <= 100),
+    notas TEXT,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now(),
+    UNIQUE (anio, mes)
+);
+
+CREATE TABLE IF NOT EXISTS presupuesto_items_lote (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    anio INT NOT NULL,
+    mes INT NOT NULL CHECK (mes >= 0 AND mes <= 11),
+    producto_id UUID NOT NULL REFERENCES productos(id) ON DELETE CASCADE,
+    variante_id UUID NOT NULL REFERENCES variantes(id) ON DELETE CASCADE,
+    lote_id UUID REFERENCES lotes_inventario(id) ON DELETE SET NULL,
+    codigo_lote TEXT,
+    producto_nombre TEXT NOT NULL,
+    talla TEXT NOT NULL,
+    cantidad_presupuestada INT NOT NULL DEFAULT 0 CHECK (cantidad_presupuestada >= 0),
+    precio_unitario_presup NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (precio_unitario_presup >= 0),
+    costo_unitario_presup NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (costo_unitario_presup >= 0),
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS gastos_fijos_ejecucion (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    gasto_fijo_id UUID NOT NULL REFERENCES gastos_fijos(id) ON DELETE CASCADE,
+    anio INT NOT NULL,
+    mes INT NOT NULL CHECK (mes >= 0 AND mes <= 11),
+    monto_total_hogar_real NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (monto_total_hogar_real >= 0),
+    porcentaje_taller_real NUMERIC(5, 2) NOT NULL DEFAULT 100 CHECK (porcentaje_taller_real >= 0 AND porcentaje_taller_real <= 100),
+    monto_real_taller NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (monto_real_taller >= 0),
+    fecha_pago DATE,
+    notas TEXT,
+    created_at TIMESTAMPTZ DEFAULT now(),
+    updated_at TIMESTAMPTZ DEFAULT now(),
+    UNIQUE (gasto_fijo_id, anio, mes)
+);
+
+CREATE INDEX IF NOT EXISTS idx_presupuestos_mensuales_anio ON presupuestos_mensuales (anio);
+CREATE INDEX IF NOT EXISTS idx_presupuesto_items_lote_anio_mes ON presupuesto_items_lote (anio, mes);
+CREATE INDEX IF NOT EXISTS idx_presupuesto_items_lote_variante ON presupuesto_items_lote (variante_id);
+CREATE INDEX IF NOT EXISTS idx_gastos_fijos_ejecucion_anio_mes ON gastos_fijos_ejecucion (anio, mes);
+
+ALTER TABLE presupuestos_mensuales ENABLE ROW LEVEL SECURITY;
+ALTER TABLE presupuesto_items_lote ENABLE ROW LEVEL SECURITY;
+ALTER TABLE gastos_fijos_ejecucion ENABLE ROW LEVEL SECURITY;
+
+-- ==========================================================
+-- 28. SCRIPT COMPLETO OPCIONAL (COMENTADO): LIMPIEZA PARA PRODUCCIÓN
+-- ==========================================================
+-- IMPORTANTE: Este bloque está comentado por seguridad. NO se ejecuta automáticamente.
+-- Cuando estés listo para salir a producción en limpio, copia y ejecuta manualmente
+-- en el SQL Editor de Supabase (haz un backup antes si tienes datos reales).
+--
+-- QUÉ CONSERVA:
+--   - configuracion_negocio (actualiza nombre, WhatsApp, dirección y ancho de ticket)
+--   - categorias (Diario, Educación Física, Gala, Accesorios)
+--   - usuarios (RECUERDA cambiar contraseñas y PINs por defecto '1234'/'0000' y borrar usuarios demo)
+--
+-- QUÉ ELIMINA:
+--   - Ventas, detalles, lotes consumidos, cambios/devoluciones y prendas en revisión
+--   - Sesiones de caja, movimientos de caja y abonos
+--   - Pedidos de confección y clientes de prueba
+--   - Kardex, lotes de inventario, presupuestos, ejecuciones de gastos fijos,
+--     fichas técnicas (BOM), historial de precios de insumos, variantes y productos
+--   - Reinicia el consecutivo de ventas (#0001)
+--
+-- BEGIN;
+--   -- 1. Ventas, ajustes y revisiones
+--   DELETE FROM detalle_venta_lotes;
+--   DELETE FROM ajustes_venta;
+--   DELETE FROM prendas_revision;
+--   DELETE FROM detalles_venta;
+--   DELETE FROM ventas;
+--
+--   -- 2. Caja y abonos
+--   DELETE FROM movimientos_caja;
+--   DELETE FROM abonos;
+--   DELETE FROM sesiones_caja;
+--
+--   -- 3. Pedidos de confección y clientes
+--   DELETE FROM pedidos_confeccion;
+--   DELETE FROM clientes;
+--
+--   -- 4. Presupuesto y ejecución de gastos fijos
+--   DELETE FROM presupuesto_items_lote;
+--   DELETE FROM presupuestos_mensuales;
+--   DELETE FROM gastos_fijos_ejecucion;
+--
+--   -- 5. Inventario, lotes, BOM e historial de insumos
+--   DELETE FROM movimientos_inventario;
+--   DELETE FROM lotes_inventario;
+--   DELETE FROM ficha_tecnica_items;
+--   DELETE FROM fichas_tecnicas;
+--   DELETE FROM insumos_historial_precios;
+--   DELETE FROM variantes;
+--   DELETE FROM productos;
+--
+--   -- 6. Opcional: borrar SOLO el colegio demo o todos los catálogos de prueba
+--   -- (Descomenta únicamente lo que NO sea dato real de tu negocio)
+--   -- DELETE FROM colegios WHERE nombre = 'Colegio San José';
+--   -- DELETE FROM colegios;
+--   -- DELETE FROM insumos;
+--   -- DELETE FROM gastos_fijos;
+--
+--   -- 7. Reiniciar consecutivo de ventas para comenzar en #0001
+--   SELECT setval(pg_get_serial_sequence('ventas', 'numero_venta'), 1, false);
+-- COMMIT;
+--
+-- Recuerda también limpiar localStorage en los dispositivos donde hiciste pruebas
+-- para eliminar ventas en espera y preferencias temporales.
+
+
 
 
 

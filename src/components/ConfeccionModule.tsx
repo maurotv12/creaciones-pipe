@@ -177,7 +177,8 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
 
       if (pedidoError) throw pedidoError;
 
-      // 2. Si hubo abono inicial, registrarlo
+      // 2. Si hubo abono inicial, registrarlo (si falla, restaurar saldo_pendiente al total)
+      let saldoTicket = saldo;
       if (numAbono > 0) {
         const { error: abonoError } = await supabase.from('abonos').insert({
           pedido_id: pedidoData.id,
@@ -185,7 +186,17 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
           monto: numAbono,
           metodo_pago: metodoPagoAbono,
         });
-        if (abonoError) throw abonoError;
+        if (abonoError) {
+          await supabase
+            .from('pedidos_confeccion')
+            .update({ saldo_pendiente: numTotal })
+            .eq('id', pedidoData.id);
+          saldoTicket = numTotal;
+          throw new Error(
+            'El pedido fue creado pero falló el registro del abono inicial (saldo restaurado al total): ' +
+              abonoError.message
+          );
+        }
       }
 
       upsertClienteRecord(clienteNombre, clienteTelefono).then(() =>
@@ -203,7 +214,7 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
         tallaOMedidas: tallaOMedidas.trim() || 'Estándar',
         total: numTotal,
         abonoRecibido: numAbono,
-        saldoPendiente: saldo,
+        saldoPendiente: saldoTicket,
         fechaEntrega: fechaEntrega || undefined,
         notas: notas.trim() || undefined,
       });
@@ -250,30 +261,71 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
 
     setSavingAbono(true);
     try {
-      // 1. Guardar abono en la base de datos
+      // 1. Re-consultar saldo y estado frescos en BD para evitar doble abono o desfase
+      const { data: freshPedido, error: freshErr } = await supabase
+        .from('pedidos_confeccion')
+        .select('id, saldo_pendiente, estado')
+        .eq('id', selectedPedidoForAbono.id)
+        .single();
+      if (freshErr || !freshPedido) {
+        throw new Error('No se pudo verificar el estado actual del pedido.');
+      }
+      if (freshPedido.estado === 'anulado') {
+        alert('Este pedido ya fue anulado.');
+        setSelectedPedidoForAbono(null);
+        await loadPedidos({ silent: true });
+        return;
+      }
+      const freshSaldo = Number(freshPedido.saldo_pendiente) || 0;
+      if (numAbono > freshSaldo) {
+        alert(`El saldo pendiente real cambió a ${formatCurrency(freshSaldo)}. Ajusta el monto del abono.`);
+        await loadPedidos({ silent: true });
+        return;
+      }
+
+      // 2. Actualización condicional optimista del saldo antes de insertar el abono
+      const nuevoSaldo = Math.max(0, freshSaldo - numAbono);
+      const nuevoEstado =
+        nuevoSaldo === 0 && freshPedido.estado === 'listo'
+          ? 'entregado'
+          : freshPedido.estado;
+
+      const { data: updatedPed, error: updError } = await supabase
+        .from('pedidos_confeccion')
+        .update({
+          saldo_pendiente: nuevoSaldo,
+          estado: nuevoEstado,
+        })
+        .eq('id', selectedPedidoForAbono.id)
+        .eq('saldo_pendiente', freshSaldo)
+        .neq('estado', 'anulado')
+        .select()
+        .maybeSingle();
+
+      if (updError) throw updError;
+      if (!updatedPed) {
+        alert('El pedido fue modificado desde otro dispositivo. Recarga e intenta de nuevo.');
+        await loadPedidos({ silent: true });
+        return;
+      }
+
+      // 3. Registrar abono; si falla, restaurar saldo anterior
       const { error: abonoError } = await supabase.from('abonos').insert({
         pedido_id: selectedPedidoForAbono.id,
         sesion_caja_id: sesionActiva ? sesionActiva.id : null,
         monto: numAbono,
         metodo_pago: metodoPagoAbonoExtra,
       });
-      if (abonoError) throw abonoError;
-
-      // 2. Actualizar saldo del pedido
-      const nuevoSaldo = Math.max(0, selectedPedidoForAbono.saldo_pendiente - numAbono);
-      const nuevoEstado = nuevoSaldo === 0 && selectedPedidoForAbono.estado === 'listo'
-        ? 'entregado'
-        : selectedPedidoForAbono.estado;
-
-      const { error: updError } = await supabase
-        .from('pedidos_confeccion')
-        .update({
-          saldo_pendiente: nuevoSaldo,
-          estado: nuevoEstado,
-        })
-        .eq('id', selectedPedidoForAbono.id);
-
-      if (updError) throw updError;
+      if (abonoError) {
+        await supabase
+          .from('pedidos_confeccion')
+          .update({
+            saldo_pendiente: freshSaldo,
+            estado: freshPedido.estado,
+          })
+          .eq('id', selectedPedidoForAbono.id);
+        throw abonoError;
+      }
 
       // 3. Generar Ticket de Abono
       setTicketParaImprimir({
@@ -386,28 +438,54 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
         anulada_por: adminActor,
       };
 
-      let { error } = await supabase
+      let { data: anuladoRow, error } = await supabase
         .from('pedidos_confeccion')
         .update(updatePayload)
-        .eq('id', pedidoParaAnular.id);
+        .eq('id', pedidoParaAnular.id)
+        .neq('estado', 'anulado')
+        .select()
+        .maybeSingle();
 
       if (error && (error.message?.includes('motivo_anulacion') || error.code === 'PGRST204')) {
         const retry = await supabase
           .from('pedidos_confeccion')
           .update({ estado: 'anulado' })
-          .eq('id', pedidoParaAnular.id);
+          .eq('id', pedidoParaAnular.id)
+          .neq('estado', 'anulado')
+          .select()
+          .maybeSingle();
+        anuladoRow = retry.data;
         error = retry.error;
       }
 
       if (error) throw error;
+      if (!anuladoRow) {
+        alert('Este pedido ya fue anulado desde otro dispositivo.');
+        setPedidoParaAnular(null);
+        await loadPedidos({ silent: true });
+        return;
+      }
 
       if (abonado > 0 && metodoDevolucionAnulacion === 'efectivo' && sesionActiva) {
-        await supabase.from('movimientos_caja').insert({
+        const egresoBase = {
           sesion_id: sesionActiva.id,
           tipo: 'egreso',
           concepto: `Devolución abono pedido anulado (${pedidoParaAnular.cliente_nombre}): ${motivoAnulacion.trim()}`,
           monto: abonado,
-        });
+        };
+        let { error: movErr } = await supabase
+          .from('movimientos_caja')
+          .insert({ ...egresoBase, categoria_egreso: 'devolucion' });
+        if (
+          movErr &&
+          (movErr.message?.includes('categoria_egreso') || movErr.code === 'PGRST204')
+        ) {
+          const retryMov = await supabase.from('movimientos_caja').insert(egresoBase);
+          movErr = retryMov.error;
+        }
+        if (movErr) {
+          alert('Pedido anulado, pero no se pudo registrar la salida en caja: ' + movErr.message);
+        }
       }
 
       setPedidoParaAnular(null);
@@ -1171,6 +1249,7 @@ export const ConfeccionModule: React.FC<ConfeccionModuleProps> = ({
           setPedidoParaAnular(null);
         }}
         requiredRole="admin"
+        scope="anulacion"
         title="Autorizar Anulación de Encargo"
         description="Solicita el PIN de Administrador para anular este pedido de confección."
         onSuccess={(authorizedUser) => {

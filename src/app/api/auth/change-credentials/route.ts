@@ -4,6 +4,15 @@ import {
   getAuthenticatedUser,
   getServerSupabase,
 } from '@/lib/sessionServer';
+import {
+  checkRateLimit,
+  clearRateLimit,
+  getClientIp,
+  recordFailedAttempt,
+} from '@/lib/rateLimit';
+
+const CHANGE_CREDS_WINDOW_MS = 15 * 60 * 1000; // 15 minutos
+const MAX_CHANGE_CREDS_ATTEMPTS = 5;
 
 export async function POST(req: NextRequest) {
   const auth = await getAuthenticatedUser(req);
@@ -11,6 +20,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       { error: 'Sesión inválida, expirada o cuenta inactiva.' },
       { status: 401 }
+    );
+  }
+
+  const clientIp = getClientIp(req);
+  const limitKey = `change-creds:${auth.user.id}:${clientIp}`;
+  const rate = checkRateLimit(limitKey, MAX_CHANGE_CREDS_ATTEMPTS, CHANGE_CREDS_WINDOW_MS);
+  if (!rate.allowed) {
+    const mins = Math.max(1, Math.ceil(rate.retryAfterSec / 60));
+    return NextResponse.json(
+      {
+        error: `Demasiados intentos fallidos. Espera ${mins} minuto(s) antes de volver a intentar.`,
+      },
+      {
+        status: 429,
+        headers: { 'Retry-After': String(rate.retryAfterSec) },
+      }
     );
   }
 
@@ -72,11 +97,14 @@ export async function POST(req: NextRequest) {
 
     const validPass = await bcrypt.compare(currentPassword, user.password_hash);
     if (!validPass) {
+      recordFailedAttempt(limitKey, CHANGE_CREDS_WINDOW_MS);
       return NextResponse.json(
         { error: 'La contraseña actual es incorrecta.' },
         { status: 401 }
       );
     }
+
+    clearRateLimit(limitKey);
 
     const updateFields: Record<string, string> = {};
     if (newPassword) {

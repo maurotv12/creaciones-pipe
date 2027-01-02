@@ -301,17 +301,22 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
       return;
     }
 
-    // Verificar si el turno original de esta venta está cerrado o todavía abierto
+    // Verificar en servidor el estado real del turno original (funciona igual para vendedores y admins)
     let estaCerrado = false;
     if (!venta.sesion_caja_id) {
       estaCerrado = true;
     } else if (venta.sesion_caja_id !== sesionActiva?.id) {
-      const { data: sesRow } = await supabase
-        .from('sesiones_caja')
-        .select('estado')
-        .eq('id', venta.sesion_caja_id)
-        .maybeSingle();
-      estaCerrado = !sesRow || sesRow.estado !== 'abierta';
+      try {
+        const res = await fetch(`/api/ventas/anular?venta_id=${encodeURIComponent(venta.id)}`, {
+          cache: 'no-store',
+        });
+        if (res.ok) {
+          const json = await res.json();
+          estaCerrado = Boolean(json.turnoOriginalCerrado);
+        }
+      } catch {
+        estaCerrado = false;
+      }
     }
 
     setTurnoOriginalCerrado(estaCerrado);
@@ -324,7 +329,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
     }
   };
 
-  // Confirmar y procesar anulación con devolución trazable de stock y validación de caja
+  // Confirmar y procesar anulación atómica y segura en servidor (/api/ventas/anular)
   const handleConfirmarAnulacion = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ventaParaAnular) return;
@@ -334,18 +339,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
     }
 
     const efectivoVenta = getDesglosePagoVenta(ventaParaAnular).efectivo;
-    // Revalidar estado real del turno original en BD para evitar doble descuento si el turno del vendedor sigue abierto
-    let esTurnoCerrado = !ventaParaAnular.sesion_caja_id;
-    if (ventaParaAnular.sesion_caja_id) {
-      const { data: sesRow } = await supabase
-        .from('sesiones_caja')
-        .select('estado')
-        .eq('id', ventaParaAnular.sesion_caja_id)
-        .maybeSingle();
-      esTurnoCerrado = !sesRow || sesRow.estado !== 'abierta';
-    }
-
-    if (efectivoVenta > 0 && esTurnoCerrado && !sesionActiva) {
+    if (efectivoVenta > 0 && turnoOriginalCerrado && !sesionActiva) {
       alert(
         `Esta venta tuvo ${formatCurrency(efectivoVenta)} en efectivo en un turno ya cerrado. Abre tu caja hoy antes de anularla para registrar la salida del dinero.`
       );
@@ -353,59 +347,24 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
     }
 
     setAnulando(true);
-    const numFmt = formatNumeroVenta(ventaParaAnular.numero_venta, ventaParaAnular.id);
-    const adminActor = authorizedAdminName || currentUser?.nombre || 'Administrador';
-
     try {
-      // 1. Marcar venta como anulada condicionalmente en Supabase (evita doble anulación)
-      const { data: anuladaRow, error: ventaError } = await supabase
-        .from('ventas')
-        .update({
-          estado: 'anulada',
-          motivo_anulacion: motivoAnulacion.trim(),
-          anulada_at: new Date().toISOString(),
-          anulada_por: adminActor,
-        })
-        .eq('id', ventaParaAnular.id)
-        .neq('estado', 'anulada')
-        .select()
-        .single();
-
-      if (ventaError || !anuladaRow) {
-        alert('No se pudo anular: es posible que esta venta ya haya sido anulada desde otro dispositivo.');
-        loadVentas({ silent: true });
-        setVentaParaAnular(null);
-        return;
-      }
-
-      // 2. Devolver stock a sus lotes exactos (o enviar a revisión/merma con costo original) y registrar en Kardex valorizado
-      const restRes = await fetch('/api/inventario/lotes', {
+      const res = await fetch('/api/ventas/anular', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'restaurar_venta',
           venta_id: ventaParaAnular.id,
-          numero_venta: ventaParaAnular.numero_venta || null,
-          numero_venta_fmt: numFmt,
-          condicion: condicionAnulacion,
           motivo: motivoAnulacion.trim(),
-          admin_actor: adminActor,
+          condicion: condicionAnulacion,
+          sesion_caja_activa_id: sesionActiva?.id || null,
         }),
       });
-      if (!restRes.ok) {
-        const restJson = await restRes.json().catch(() => ({}));
-        console.warn('Aviso al restaurar lotes de venta anulada:', restJson?.error);
-      }
-
-      // 3. Si tuvo efectivo y pertenecía a un turno YA CERRADO, registrar egreso en el turno abierto hoy
-      // (Si el turno original sigue abierto, al marcar la venta como 'anulada' ya se descuenta automáticamente de ese turno)
-      if (efectivoVenta > 0 && esTurnoCerrado && sesionActiva) {
-        await supabase.from('movimientos_caja').insert({
-          sesion_id: sesionActiva.id,
-          tipo: 'egreso',
-          concepto: `Anulación venta ${numFmt} (turno cerrado): ${motivoAnulacion.trim()}`,
-          monto: efectivoVenta,
-        });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 409) {
+          loadVentas({ silent: true });
+          setVentaParaAnular(null);
+        }
+        throw new Error(json?.error || 'No se pudo anular la venta.');
       }
 
       setVentaParaAnular(null);
@@ -1364,6 +1323,7 @@ export const VentasModule: React.FC<VentasModuleProps> = ({ sesionActiva = null,
           setAuthorizedAdminName(null);
         }}
         requiredRole="admin"
+        scope="anulacion"
         title="Autorización Exprés de Administrador"
         description="Solicita al Administrador su PIN de 4 dígitos para autorizar la anulación sin cerrar tu sesión"
         onSuccess={(authorizedUser) => {

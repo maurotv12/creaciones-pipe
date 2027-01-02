@@ -384,3 +384,48 @@ export interface GastoFijo {
   updated_at?: string;
 }
 
+export interface PresupuestoMensual {
+  id: string;
+  anio: number;
+  mes: number; // 0..11
+  utilidad_objetivo_mensual: number;
+  sueldo_dueno_presupuestado: number;
+  gastos_caja_presupuestados: number;
+  ingresos_extra_presupuestados: number;
+  margen_extra_pct: number;
+  notas?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface PresupuestoItemLote {
+  id: string;
+  anio: number;
+  mes: number; // 0..11
+  producto_id: string;
+  variante_id: string;
+  lote_id?: string | null; // null = Nuevo Lote / Producción futura (Ficha HOY)
+  codigo_lote?: string | null;
+  producto_nombre: string;
+  talla: string;
+  cantidad_presupuestada: number;
+  precio_unitario_presup: number;
+  costo_unitario_presup: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface GastoFijoEjecucion {
+  id: string;
+  gasto_fijo_id: string;
+  anio: number;
+  mes: number; // 0..11
+  monto_total_hogar_real: number;
+  porcentaje_taller_real: number;
+  monto_real_taller: number;
+  fecha_pago?: string | null;
+  notas?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+

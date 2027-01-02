@@ -22,6 +22,7 @@ import {
   FichaTecnica,
   FrecuenciaGastoFijo,
   GastoFijo,
+  GastoFijoEjecucion,
   MovimientoCaja,
   PedidoConfeccion,
   PrendaRevision,
@@ -65,6 +66,7 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
   const [tablaFaltante, setTablaFaltante] = useState(false);
 
   const [gastosFijos, setGastosFijos] = useState<GastoFijo[]>([]);
+  const [gastosFijosEjecucion, setGastosFijosEjecucion] = useState<GastoFijoEjecucion[]>([]);
   const [ventasAnio, setVentasAnio] = useState<Venta[]>([]);
   const [pedidosAnio, setPedidosAnio] = useState<PedidoConfeccion[]>([]);
   const [movimientosCajaAnio, setMovimientosCajaAnio] = useState<MovimientoCaja[]>([]);
@@ -122,7 +124,7 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
               .order('created_at', { ascending: true })
               .limit(10000);
 
-      const [gastosRes, ventasResRaw, fichasRes, pedidosRes, movCajaRes, perdidasRes] = await Promise.all([
+      const [gastosRes, ventasResRaw, fichasRes, pedidosRes, movCajaRes, perdidasRes, gfEjecRes] = await Promise.all([
         supabase.from('gastos_fijos').select('*').order('created_at', { ascending: true }),
         buildVentasQuery(true),
         supabase.from('fichas_tecnicas').select('variante_id, costo_variable_total'),
@@ -145,6 +147,11 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
           .eq('estado', 'perdida_total')
           .gte('created_at', startIso)
           .lt('created_at', endIso)
+          .limit(2000),
+        supabase
+          .from('gastos_fijos_ejecucion')
+          .select('*')
+          .eq('anio', anioSeleccionado)
           .limit(2000),
       ]);
 
@@ -169,6 +176,11 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
       setPedidosAnio(!pedidosRes.error && pedidosRes.data ? (pedidosRes.data as PedidoConfeccion[]) : []);
       setMovimientosCajaAnio(!movCajaRes.error && movCajaRes.data ? (movCajaRes.data as MovimientoCaja[]) : []);
       setPrendasPerdidaAnio(!perdidasRes.error && perdidasRes.data ? (perdidasRes.data as PrendaRevision[]) : []);
+      setGastosFijosEjecucion(
+        !gfEjecRes.error && gfEjecRes.data && !isMissingTableError(gfEjecRes.error)
+          ? (gfEjecRes.data as GastoFijoEjecucion[])
+          : []
+      );
 
       if (fichasRes.data) {
         const fMap = new Map<string, FichaTecnica>();
@@ -196,12 +208,13 @@ export const FinanzasRentabilidadModule: React.FC<FinanzasRentabilidadModuleProp
       ventas: ventasAnio,
       productos,
       gastosFijos,
+      gastosFijosEjecucion,
       fichasMap,
       pedidos: pedidosAnio,
       movimientosCaja: movimientosCajaAnio,
       prendasPerdida: prendasPerdidaAnio,
     });
-  }, [anioSeleccionado, ventasAnio, productos, gastosFijos, fichasMap, pedidosAnio, movimientosCajaAnio, prendasPerdidaAnio]);
+  }, [anioSeleccionado, ventasAnio, productos, gastosFijos, gastosFijosEjecucion, fichasMap, pedidosAnio, movimientosCajaAnio, prendasPerdidaAnio]);
 
   // Variantes con costo y precio para el Simulador de Equilibrio por Prenda
   // Prioriza Ficha BOM vigente (costo de reposición para ventas futuras) y si no existe usa Costo Bodega

@@ -149,13 +149,13 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
     try {
       const [venRes, aboRes, movRes, ajRes] = await Promise.all([
         supabase.from('ventas').select('*').in('sesion_caja_id', ids),
-        supabase.from('abonos').select('*').in('sesion_caja_id', ids),
+        supabase.from('abonos').select('*, pedidos_confeccion(estado)').in('sesion_caja_id', ids),
         supabase.from('movimientos_caja').select('*').in('sesion_id', ids),
         supabase.from('ajustes_venta').select('*').in('sesion_caja_id', ids),
       ]);
 
       const ventasAll = (venRes.data as Venta[]) || [];
-      const abonosAll = (aboRes.data as Abono[]) || [];
+      const abonosAll = (aboRes.data as any[]) || [];
       const movsAll = (movRes.data as MovimientoCaja[]) || [];
       const ajustesAll = !ajRes.error && ajRes.data ? (ajRes.data as AjusteVenta[]) : [];
 
@@ -171,7 +171,11 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
           .filter((a) => a.metodo_pago === 'efectivo')
           .reduce((s, a) => s + a.monto, 0);
         const abonosTransferencia = abo
-          .filter((a) => a.metodo_pago === 'transferencia')
+          .filter(
+            (a) =>
+              a.metodo_pago === 'transferencia' &&
+              a.pedidos_confeccion?.estado !== 'anulado'
+          )
           .reduce((s, a) => s + a.monto, 0);
         const ventasTransferencia =
           ven.reduce((s, v) => s + getDesglosePagoVenta(v).transferencia, 0) +
@@ -205,9 +209,10 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
   const loadDatosSesion = async (sesionId: string) => {
     setLoading(true);
     try {
+      const abonosSelect = isAdmin ? '*, pedidos_confeccion(estado)' : '*';
       const [ventasRes, abonosRes, movRes, ajustesRes] = await Promise.all([
         supabase.from('ventas').select('*').eq('sesion_caja_id', sesionId),
-        supabase.from('abonos').select('*').eq('sesion_caja_id', sesionId),
+        supabase.from('abonos').select(abonosSelect).eq('sesion_caja_id', sesionId),
         supabase.from('movimientos_caja').select('*').eq('sesion_id', sesionId).order('created_at', { ascending: false }),
         supabase.from('ajustes_venta').select('*').eq('sesion_caja_id', sesionId),
       ]);
@@ -265,7 +270,11 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
     .reduce((acc, a) => acc + a.monto, 0);
 
   const totalAbonosTransferencia = abonosSesion
-    .filter((a) => a.metodo_pago === 'transferencia')
+    .filter(
+      (a: any) =>
+        a.metodo_pago === 'transferencia' &&
+        a.pedidos_confeccion?.estado !== 'anulado'
+    )
     .reduce((acc, a) => acc + a.monto, 0);
 
   const totalIngresosExtra = movimientosSesion
@@ -437,7 +446,7 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
     }
   };
 
-  // Cerrar Caja / Arqueo (refrescando ventas/abonos recientes antes de cerrar)
+  // Cerrar Caja / Arqueo (cálculo y cierre atómico en servidor vía /api/caja/cerrar)
   const handleCerrarCaja = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!sesionActiva || closingCaja) return;
@@ -450,35 +459,33 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
 
     setClosingCaja(true);
     try {
-      const fresco = await fetchResumenFrescoSesion(sesionActiva);
-      const diferencia = contado - fresco.efectivoEsperado;
-
-      const { error } = await supabase
-        .from('sesiones_caja')
-        .update({
+      const res = await fetch('/api/caja/cerrar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sesion_id: sesionActiva.id,
           monto_cierre: contado,
-          monto_esperado: fresco.efectivoEsperado,
-          diferencia: diferencia,
           observaciones: observacionesCierre.trim() || null,
-          fecha_cierre: new Date().toISOString(),
-          estado: 'cerrada',
-        })
-        .eq('id', sesionActiva.id);
-
-      if (error) throw error;
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.resumen) {
+        throw new Error(json.error || 'No se pudo cerrar el turno de caja.');
+      }
+      const { resumen } = json;
 
       // Imprimir reporte de arqueo en DigitalPOS
       setTicketParaImprimir({
         tipo: 'cierre_caja',
-        fecha: new Date().toISOString(),
+        fecha: json.sesion?.fecha_cierre || new Date().toISOString(),
         vendedorNombre: sesionActiva.usuario_nombre || currentUser?.nombre,
         montoApertura: sesionActiva.monto_apertura,
-        totalVentasEfectivo: fresco.ventasEfectivo + fresco.ingresosExtra,
-        totalAbonosEfectivo: fresco.abonosEfectivo,
-        totalEgresos: fresco.egresos,
-        efectivoEsperado: fresco.efectivoEsperado,
+        totalVentasEfectivo: resumen.ventasEfectivo + resumen.ingresosExtra,
+        totalAbonosEfectivo: resumen.abonosEfectivo,
+        totalEgresos: resumen.egresos,
+        efectivoEsperado: resumen.efectivoEsperado,
         efectivoContado: contado,
-        diferencia: diferencia,
+        diferencia: resumen.diferencia,
       });
 
       setShowCerrarCajaModal(false);
@@ -493,7 +500,7 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
     }
   };
 
-  // Cerrar caja de otro empleado (Solo Admin, refrescando datos recientes)
+  // Cerrar caja de otro empleado (Solo Admin, vía /api/caja/cerrar)
   const handleConfirmarCierreAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isAdmin || !cajaParaCerrarAdmin || closingCaja) return;
@@ -505,37 +512,32 @@ export const CajaModule: React.FC<CajaModuleProps> = ({
 
     setClosingCaja(true);
     try {
-      const fresco = await fetchResumenFrescoSesion(cajaParaCerrarAdmin);
-      const diferencia = contado - fresco.efectivoEsperado;
-      const notaAdmin = `Cierre administrativo por ${currentUser?.nombre || 'Admin'}${
-        obsAdminCierre.trim() ? `: ${obsAdminCierre.trim()}` : ''
-      }`;
-
-      const { error } = await supabase
-        .from('sesiones_caja')
-        .update({
+      const res = await fetch('/api/caja/cerrar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sesion_id: cajaParaCerrarAdmin.id,
           monto_cierre: contado,
-          monto_esperado: fresco.efectivoEsperado,
-          diferencia,
-          observaciones: notaAdmin,
-          fecha_cierre: new Date().toISOString(),
-          estado: 'cerrada',
-        })
-        .eq('id', cajaParaCerrarAdmin.id);
-
-      if (error) throw error;
+          observaciones: obsAdminCierre.trim() || null,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.resumen) {
+        throw new Error(json.error || 'No se pudo cerrar el turno de caja del empleado.');
+      }
+      const { resumen } = json;
 
       setTicketParaImprimir({
         tipo: 'cierre_caja',
-        fecha: new Date().toISOString(),
+        fecha: json.sesion?.fecha_cierre || new Date().toISOString(),
         vendedorNombre: cajaParaCerrarAdmin.usuario_nombre || 'Vendedor',
         montoApertura: cajaParaCerrarAdmin.monto_apertura,
-        totalVentasEfectivo: fresco.ventasEfectivo + fresco.ingresosExtra,
-        totalAbonosEfectivo: fresco.abonosEfectivo,
-        totalEgresos: fresco.egresos,
-        efectivoEsperado: fresco.efectivoEsperado,
+        totalVentasEfectivo: resumen.ventasEfectivo + resumen.ingresosExtra,
+        totalAbonosEfectivo: resumen.abonosEfectivo,
+        totalEgresos: resumen.egresos,
+        efectivoEsperado: resumen.efectivoEsperado,
         efectivoContado: contado,
-        diferencia,
+        diferencia: resumen.diferencia,
       });
 
       setCajaParaCerrarAdmin(null);

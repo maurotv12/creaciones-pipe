@@ -3,9 +3,12 @@ import {
   FichaTecnica,
   FrecuenciaGastoFijo,
   GastoFijo,
+  GastoFijoEjecucion,
   MovimientoCaja,
   PedidoConfeccion,
   PrendaRevision,
+  PresupuestoItemLote,
+  PresupuestoMensual,
   Producto,
   Variante,
   Venta,
@@ -252,6 +255,8 @@ export interface ResumenMesEstacional {
   gastosCajaExcluidos: number;
   perdidasMerma: number;
   gastoFijoMensual: number;
+  gastoFijoPresupuestado: number;
+  gastoFijoTieneReal: boolean;
   utilidadNeta: number;
   acumuladoNetoAnual: number;
   unidadesVendidas: number;
@@ -312,6 +317,7 @@ export function calcularRentabilidadAnual(params: {
   ventas: Venta[];
   productos: Producto[];
   gastosFijos: GastoFijo[];
+  gastosFijosEjecucion?: GastoFijoEjecucion[];
   fichasMap?: Map<string, FichaTecnica>;
   pedidos?: PedidoConfeccion[];
   movimientosCaja?: MovimientoCaja[];
@@ -323,12 +329,20 @@ export function calcularRentabilidadAnual(params: {
     ventas,
     productos,
     gastosFijos,
+    gastosFijosEjecucion = [],
     fichasMap,
     pedidos = [],
     movimientosCaja = [],
     prendasPerdida = [],
     fechaReferencia = new Date(),
   } = params;
+
+  // Mapa rápido gastoFijoId__mes -> GastoFijoEjecucion para sustituir valores base por recibos reales
+  const ejecucionByKey = new Map<string, GastoFijoEjecucion>();
+  for (const ej of gastosFijosEjecucion) {
+    if (ej.anio !== anio) continue;
+    ejecucionByKey.set(`${ej.gasto_fijo_id}__${ej.mes}`, ej);
+  }
 
   const refYear = fechaReferencia.getFullYear();
   const refMonth = fechaReferencia.getMonth(); // 0..11
@@ -352,10 +366,20 @@ export function calcularRentabilidadAnual(params: {
 
   const buckets: ResumenMesEstacional[] = MESES_ES.map((m, idx) => {
     const esMesFuturo = anio > refYear || (anio === refYear && idx > refMonth);
+    const vigentesMes = gastosFijos.filter((g) => esGastoFijoVigenteEnMes(g, anio, idx));
+    const gfPresup = Math.round(
+      vigentesMes.reduce((acc, g) => acc + (Number(g.monto_mensual_equivalente) || 0), 0)
+    );
+    let gfTieneReal = false;
     const gfMes = Math.round(
-      gastosFijos
-        .filter((g) => esGastoFijoVigenteEnMes(g, anio, idx))
-        .reduce((acc, g) => acc + (Number(g.monto_mensual_equivalente) || 0), 0)
+      vigentesMes.reduce((acc, g) => {
+        const ej = ejecucionByKey.get(`${g.id}__${idx}`);
+        if (ej) {
+          gfTieneReal = true;
+          return acc + (Number(ej.monto_real_taller) || 0);
+        }
+        return acc + (Number(g.monto_mensual_equivalente) || 0);
+      }, 0)
     );
 
     return {
@@ -373,6 +397,8 @@ export function calcularRentabilidadAnual(params: {
       gastosCajaExcluidos: 0,
       perdidasMerma: 0,
       gastoFijoMensual: gfMes,
+      gastoFijoPresupuestado: gfPresup,
+      gastoFijoTieneReal: gfTieneReal,
       utilidadNeta: esMesFuturo ? 0 : -gfMes,
       acumuladoNetoAnual: 0,
       unidadesVendidas: 0,
@@ -709,5 +735,307 @@ export function calcularMetasDiariasEstacionales(params: {
     ventaDiariaAlta,
     ventaMensualBaja,
     ventaDiariaBaja,
+  };
+}
+
+export interface PresupuestoMesResumen {
+  mesIndex: number; // 0..11
+  mesNombre: string;
+  mesCorto: string;
+  esTemporadaAlta: boolean;
+  esMesFuturo: boolean;
+  ingresosLotesPresup: number;
+  costoLotesPresup: number;
+  unidadesPresup: number;
+  capitalProduccionNueva: number;
+  ingresosExtraPresup: number;
+  margenExtraPct: number;
+  costoExtraPresup: number;
+  ingresosTotalPresup: number;
+  costoTotalPresup: number;
+  contribucionPresup: number;
+  margenContribucionPresupPct: number;
+  gastoFijoBasePresup: number;
+  sueldoDuenoPresup: number;
+  gastosCajaPresup: number;
+  totalCargasFijasPresup: number;
+  utilidadObjetivo: number;
+  utilidadNetaPresup: number;
+  ventaEquilibrioPresup: number | null;
+  ventaObjetivoConUtilidad: number | null;
+  brechaVsEquilibrio: number;
+  brechaVsUtilidadObjetivo: number;
+  ingresosReal: number;
+  costoVariableReal: number;
+  contribucionReal: number;
+  gastoFijoReal: number;
+  variacionGastoFijo: number; // positivo = sobrecosto, negativo = ahorro
+  gastosCajaReal: number;
+  perdidasMermaReal: number;
+  utilidadNetaReal: number;
+  cumplimientoVentasPct: number;
+  desviacionVentas: number;
+  desviacionUtilidad: number;
+  acumuladoPresupAnual: number;
+  acumuladoRealAnual: number;
+  tieneRecibosReales: boolean;
+  notas?: string | null;
+}
+
+export interface ResultadoPresupuestoAnual {
+  anio: number;
+  ingresosTotalPresupAnio: number;
+  costoTotalPresupAnio: number;
+  contribucionPresupAnio: number;
+  margenContribucionPresupAnioPct: number;
+  gastoFijoBasePresupAnio: number;
+  sueldoDuenoPresupAnio: number;
+  gastosCajaPresupAnio: number;
+  totalCargasFijasPresupAnio: number;
+  utilidadObjetivoAnio: number;
+  utilidadNetaPresupAnio: number;
+  ventaEquilibrioPresupAnio: number | null;
+  ventaObjetivoConUtilidadAnio: number | null;
+  brechaVsEquilibrioAnio: number;
+  brechaVsUtilidadObjetivoAnio: number;
+  capitalProduccionNuevaAnio: number;
+  gastoFijoRealAnio: number;
+  variacionGastoFijoAnio: number;
+  cumplimientoVentasAnioPct: number;
+  unidadesPresupAnio: number;
+  meses: PresupuestoMesResumen[];
+}
+
+export function calcularPresupuestoAnual(params: {
+  anio: number;
+  presupuestosMensuales: PresupuestoMensual[];
+  itemsLote: PresupuestoItemLote[];
+  analisisReal: ResultadoRentabilidadAnual;
+  margenFallbackPct?: number;
+}): ResultadoPresupuestoAnual {
+  const {
+    anio,
+    presupuestosMensuales,
+    itemsLote,
+    analisisReal,
+    margenFallbackPct = 40,
+  } = params;
+
+  const pmByMes = new Map<number, PresupuestoMensual>();
+  for (const pm of presupuestosMensuales) {
+    if (pm.anio === anio) pmByMes.set(pm.mes, pm);
+  }
+
+  const itemsByMes = new Map<number, PresupuestoItemLote[]>();
+  for (const it of itemsLote) {
+    if (it.anio !== anio) continue;
+    const list = itemsByMes.get(it.mes) || [];
+    list.push(it);
+    itemsByMes.set(it.mes, list);
+  }
+
+  let acumuladoPresup = 0;
+  let acumuladoReal = 0;
+
+  let ingresosTotalPresupAnio = 0;
+  let costoTotalPresupAnio = 0;
+  let gastoFijoBasePresupAnio = 0;
+  let sueldoDuenoPresupAnio = 0;
+  let gastosCajaPresupAnio = 0;
+  let utilidadObjetivoAnio = 0;
+  let capitalProduccionNuevaAnio = 0;
+  let gastoFijoRealAnio = 0;
+  let unidadesPresupAnio = 0;
+
+  const meses: PresupuestoMesResumen[] = analisisReal.meses.map((mesReal) => {
+    const idx = mesReal.mesIndex;
+    const pm = pmByMes.get(idx);
+    const itemsMes = itemsByMes.get(idx) || [];
+
+    let ingresosLotesPresup = 0;
+    let costoLotesPresup = 0;
+    let unidadesPresup = 0;
+    let capitalProduccionNueva = 0;
+
+    for (const it of itemsMes) {
+      const cant = Math.max(0, Number(it.cantidad_presupuestada) || 0);
+      const precio = Math.max(0, Number(it.precio_unitario_presup) || 0);
+      const costo = Math.max(0, Number(it.costo_unitario_presup) || 0);
+      ingresosLotesPresup += cant * precio;
+      costoLotesPresup += cant * costo;
+      unidadesPresup += cant;
+      if (!it.lote_id) {
+        capitalProduccionNueva += cant * costo;
+      }
+    }
+
+    ingresosLotesPresup = Math.round(ingresosLotesPresup);
+    costoLotesPresup = Math.round(costoLotesPresup);
+    capitalProduccionNueva = Math.round(capitalProduccionNueva);
+
+    const ingresosExtraPresup = Math.round(Math.max(0, Number(pm?.ingresos_extra_presupuestados) || 0));
+    const margenExtraPct = Math.min(100, Math.max(0, Number(pm?.margen_extra_pct ?? 45)));
+    const costoExtraPresup = Math.round(ingresosExtraPresup * (1 - margenExtraPct / 100));
+
+    const ingresosTotalPresup = ingresosLotesPresup + ingresosExtraPresup;
+    const costoTotalPresup = costoLotesPresup + costoExtraPresup;
+    const contribucionPresup = ingresosTotalPresup - costoTotalPresup;
+    const margenContribucionPresupPct =
+      ingresosTotalPresup > 0
+        ? Math.round((contribucionPresup / ingresosTotalPresup) * 1000) / 10
+        : 0;
+
+    const gastoFijoBasePresup = mesReal.gastoFijoPresupuestado;
+    const sueldoDuenoPresup = Math.round(Math.max(0, Number(pm?.sueldo_dueno_presupuestado) || 0));
+    const gastosCajaPresup = Math.round(Math.max(0, Number(pm?.gastos_caja_presupuestados) || 0));
+    const totalCargasFijasPresup = gastoFijoBasePresup + sueldoDuenoPresup + gastosCajaPresup;
+
+    const utilidadObjetivo = Math.round(Math.max(0, Number(pm?.utilidad_objetivo_mensual) || 0));
+    const utilidadNetaPresup = contribucionPresup - totalCargasFijasPresup;
+
+    const margenParaObjetivo =
+      margenContribucionPresupPct > 0
+        ? margenContribucionPresupPct
+        : margenFallbackPct > 0
+        ? margenFallbackPct
+        : 40;
+
+    const ventaEquilibrioPresup = calcularPuntoEquilibrioPesos(
+      totalCargasFijasPresup,
+      margenParaObjetivo
+    );
+    const ventaObjetivoConUtilidad = calcularPuntoEquilibrioPesos(
+      totalCargasFijasPresup + utilidadObjetivo,
+      margenParaObjetivo
+    );
+    const brechaVsEquilibrio =
+      ventaEquilibrioPresup !== null ? ingresosTotalPresup - ventaEquilibrioPresup : 0;
+    const brechaVsUtilidadObjetivo =
+      ventaObjetivoConUtilidad !== null ? ingresosTotalPresup - ventaObjetivoConUtilidad : 0;
+
+    const cumplimientoVentasPct =
+      ingresosTotalPresup > 0
+        ? Math.round((mesReal.ingresosNetos / ingresosTotalPresup) * 100)
+        : 0;
+    const desviacionVentas = mesReal.ingresosNetos - ingresosTotalPresup;
+    const desviacionUtilidad = mesReal.esMesFuturo ? 0 : mesReal.utilidadNeta - utilidadNetaPresup;
+    const variacionGastoFijo = mesReal.gastoFijoMensual - gastoFijoBasePresup;
+
+    acumuladoPresup += utilidadNetaPresup;
+    acumuladoReal = mesReal.esMesFuturo ? acumuladoReal : acumuladoReal + mesReal.utilidadNeta;
+
+    ingresosTotalPresupAnio += ingresosTotalPresup;
+    costoTotalPresupAnio += costoTotalPresup;
+    gastoFijoBasePresupAnio += gastoFijoBasePresup;
+    sueldoDuenoPresupAnio += sueldoDuenoPresup;
+    gastosCajaPresupAnio += gastosCajaPresup;
+    utilidadObjetivoAnio += utilidadObjetivo;
+    capitalProduccionNuevaAnio += capitalProduccionNueva;
+    gastoFijoRealAnio += mesReal.gastoFijoMensual;
+    unidadesPresupAnio += unidadesPresup;
+
+    return {
+      mesIndex: idx,
+      mesNombre: mesReal.mesNombre,
+      mesCorto: mesReal.mesCorto,
+      esTemporadaAlta: mesReal.esTemporadaAlta,
+      esMesFuturo: mesReal.esMesFuturo,
+      ingresosLotesPresup,
+      costoLotesPresup,
+      unidadesPresup,
+      capitalProduccionNueva,
+      ingresosExtraPresup,
+      margenExtraPct,
+      costoExtraPresup,
+      ingresosTotalPresup,
+      costoTotalPresup,
+      contribucionPresup,
+      margenContribucionPresupPct,
+      gastoFijoBasePresup,
+      sueldoDuenoPresup,
+      gastosCajaPresup,
+      totalCargasFijasPresup,
+      utilidadObjetivo,
+      utilidadNetaPresup,
+      ventaEquilibrioPresup,
+      ventaObjetivoConUtilidad,
+      brechaVsEquilibrio,
+      brechaVsUtilidadObjetivo,
+      ingresosReal: mesReal.ingresosNetos,
+      costoVariableReal: mesReal.costoVariable,
+      contribucionReal: mesReal.contribucionMarginal,
+      gastoFijoReal: mesReal.gastoFijoMensual,
+      variacionGastoFijo,
+      gastosCajaReal: mesReal.gastosCajaOperativos,
+      perdidasMermaReal: mesReal.perdidasMerma,
+      utilidadNetaReal: mesReal.utilidadNeta,
+      cumplimientoVentasPct,
+      desviacionVentas,
+      desviacionUtilidad,
+      acumuladoPresupAnual: acumuladoPresup,
+      acumuladoRealAnual: acumuladoReal,
+      tieneRecibosReales: mesReal.gastoFijoTieneReal,
+      notas: pm?.notas || null,
+    };
+  });
+
+  const contribucionPresupAnio = ingresosTotalPresupAnio - costoTotalPresupAnio;
+  const margenContribucionPresupAnioPct =
+    ingresosTotalPresupAnio > 0
+      ? Math.round((contribucionPresupAnio / ingresosTotalPresupAnio) * 1000) / 10
+      : 0;
+  const totalCargasFijasPresupAnio =
+    gastoFijoBasePresupAnio + sueldoDuenoPresupAnio + gastosCajaPresupAnio;
+  const utilidadNetaPresupAnio = contribucionPresupAnio - totalCargasFijasPresupAnio;
+
+  const margenAnualParaObjetivo =
+    margenContribucionPresupAnioPct > 0
+      ? margenContribucionPresupAnioPct
+      : margenFallbackPct > 0
+      ? margenFallbackPct
+      : 40;
+
+  const ventaEquilibrioPresupAnio = calcularPuntoEquilibrioPesos(
+    totalCargasFijasPresupAnio,
+    margenAnualParaObjetivo
+  );
+  const ventaObjetivoConUtilidadAnio = calcularPuntoEquilibrioPesos(
+    totalCargasFijasPresupAnio + utilidadObjetivoAnio,
+    margenAnualParaObjetivo
+  );
+  const brechaVsEquilibrioAnio =
+    ventaEquilibrioPresupAnio !== null ? ingresosTotalPresupAnio - ventaEquilibrioPresupAnio : 0;
+  const brechaVsUtilidadObjetivoAnio =
+    ventaObjetivoConUtilidadAnio !== null
+      ? ingresosTotalPresupAnio - ventaObjetivoConUtilidadAnio
+      : 0;
+  const variacionGastoFijoAnio = gastoFijoRealAnio - gastoFijoBasePresupAnio;
+  const cumplimientoVentasAnioPct =
+    ingresosTotalPresupAnio > 0
+      ? Math.round((analisisReal.ingresosTotalesAnio / ingresosTotalPresupAnio) * 100)
+      : 0;
+
+  return {
+    anio,
+    ingresosTotalPresupAnio,
+    costoTotalPresupAnio,
+    contribucionPresupAnio,
+    margenContribucionPresupAnioPct,
+    gastoFijoBasePresupAnio,
+    sueldoDuenoPresupAnio,
+    gastosCajaPresupAnio,
+    totalCargasFijasPresupAnio,
+    utilidadObjetivoAnio,
+    utilidadNetaPresupAnio,
+    ventaEquilibrioPresupAnio,
+    ventaObjetivoConUtilidadAnio,
+    brechaVsEquilibrioAnio,
+    brechaVsUtilidadObjetivoAnio,
+    capitalProduccionNuevaAnio,
+    gastoFijoRealAnio,
+    variacionGastoFijoAnio,
+    cumplimientoVentasAnioPct,
+    unidadesPresupAnio,
+    meses,
   };
 }

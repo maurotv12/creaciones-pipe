@@ -5,8 +5,16 @@ import {
   createPinAuthToken,
   getAuthenticatedUser,
   getServerSupabase,
+  PinAuthScope,
   setPinAuthCookie,
 } from '@/lib/sessionServer';
+
+const ALLOWED_SCOPES = new Set<PinAuthScope>([
+  'descuento',
+  'anulacion',
+  'ajuste_venta',
+  'inventario_crear',
+]);
 import {
   checkRateLimit,
   clearRateLimit,
@@ -57,6 +65,17 @@ export async function POST(req: NextRequest) {
     const requiredRole = body.requiredRole === 'admin' || body.requiredRole === 'vendedor'
       ? body.requiredRole
       : 'admin';
+    const rawScope = typeof body.scope === 'string' ? body.scope.trim() : '';
+    const scope = ALLOWED_SCOPES.has(rawScope as PinAuthScope)
+      ? (rawScope as PinAuthScope)
+      : null;
+
+    if (requiredRole === 'admin' && !scope) {
+      return NextResponse.json(
+        { success: false, message: 'Alcance de autorización PIN inválido.' },
+        { status: 400 }
+      );
+    }
 
     if (!/^\d{4}$/.test(pin)) {
       return NextResponse.json(
@@ -132,9 +151,9 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Emitir cookie HttpOnly efímera (5 min) que habilita operaciones autorizadas por Admin en /api/db
-    if (matched.rol === 'admin') {
-      const pinToken = createPinAuthToken(auth.user.id, matched.id, matched.nombre);
+    // Emitir cookie HttpOnly efímera (5 min) acotada al alcance solicitado en servidor
+    if (matched.rol === 'admin' && scope) {
+      const pinToken = createPinAuthToken(auth.user.id, matched.id, matched.nombre, scope);
       setPinAuthCookie(res, req, pinToken);
     }
 

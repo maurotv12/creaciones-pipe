@@ -19,6 +19,7 @@ import {
   Wallet,
   UserCheck,
   SlidersHorizontal,
+  Target,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import {
@@ -26,6 +27,7 @@ import {
   ConfiguracionNegocio,
   FichaTecnica,
   GastoFijo,
+  GastoFijoEjecucion,
   LoteInventario,
   MovimientoCaja,
   PedidoConfeccion,
@@ -45,6 +47,7 @@ import {
 } from '@/lib/costingHelper';
 import { CosteoProductosModule } from './CosteoProductosModule';
 import { FinanzasRentabilidadModule } from './FinanzasRentabilidadModule';
+import { PresupuestoModule } from './PresupuestoModule';
 
 interface CostosDashboardModuleProps {
   config: ConfiguracionNegocio | null;
@@ -61,7 +64,7 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
   const { isAdmin } = useAuth();
   const currentYear = new Date().getFullYear();
 
-  const [activeTab, setActiveTab] = useState<'resumen' | 'fichas' | 'gastos'>('resumen');
+  const [activeTab, setActiveTab] = useState<'resumen' | 'fichas' | 'gastos' | 'presupuesto'>('resumen');
   const [anioSeleccionado, setAnioSeleccionado] = useState<number>(currentYear);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -70,6 +73,7 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
   const [productos, setProductos] = useState<Producto[]>([]);
   const [fichas, setFichas] = useState<FichaTecnica[]>([]);
   const [gastosFijos, setGastosFijos] = useState<GastoFijo[]>([]);
+  const [gastosFijosEjecucion, setGastosFijosEjecucion] = useState<GastoFijoEjecucion[]>([]);
   const [ventasAnio, setVentasAnio] = useState<Venta[]>([]);
   const [pedidosAnio, setPedidosAnio] = useState<PedidoConfeccion[]>([]);
   const [movimientosCajaAnio, setMovimientosCajaAnio] = useState<MovimientoCaja[]>([]);
@@ -135,6 +139,7 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
           movCajaRes,
           perdidasRes,
           lotesRes,
+          gfEjecucionRes,
         ] = await Promise.all([
           supabase.from('colegios').select('*').order('nombre'),
           supabase
@@ -174,6 +179,11 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
             .gt('cantidad_disponible', 0)
             .order('created_at', { ascending: true })
             .limit(5000),
+          supabase
+            .from('gastos_fijos_ejecucion')
+            .select('*')
+            .eq('anio', anioSeleccionado)
+            .limit(2000),
         ]);
 
         if (colRes.data) setColegios(colRes.data as Colegio[]);
@@ -209,6 +219,13 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
         setLotesActivos(
           !lotesRes.error && lotesRes.data && !isMissingTableError(lotesRes.error)
             ? (lotesRes.data as LoteInventario[])
+            : []
+        );
+        setGastosFijosEjecucion(
+          !gfEjecucionRes.error &&
+            gfEjecucionRes.data &&
+            !isMissingTableError(gfEjecucionRes.error)
+            ? (gfEjecucionRes.data as GastoFijoEjecucion[])
             : []
         );
       } catch (err) {
@@ -255,6 +272,7 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
       ventas: ventasAnio,
       productos,
       gastosFijos,
+      gastosFijosEjecucion,
       fichasMap,
       pedidos: pedidosAnio,
       movimientosCaja: movimientosCajaAnio,
@@ -265,6 +283,7 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
     ventasAnio,
     productos,
     gastosFijos,
+    gastosFijosEjecucion,
     fichasMap,
     pedidosAnio,
     movimientosCajaAnio,
@@ -755,6 +774,7 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
               { id: 'resumen', label: 'Dashboard', icon: TrendingUp },
               { id: 'fichas', label: 'Fichas & Insumos', icon: Layers },
               { id: 'gastos', label: 'Gastos Fijos & Equilibrio', icon: Scale },
+              { id: 'presupuesto', label: 'Presupuesto', icon: Target },
             ].map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
@@ -1736,6 +1756,27 @@ export const CostosDashboardModule: React.FC<CostosDashboardModuleProps> = ({
       {/* SUB-PESTAÑA 3: GASTOS FIJOS & PUNTO DE EQUILIBRIO         */}
       {/* ========================================================= */}
       {activeTab === 'gastos' && <FinanzasRentabilidadModule productos={productos} />}
+
+      {/* ========================================================= */}
+      {/* SUB-PESTAÑA 4: PRESUPUESTO ANUAL (META VS REAL)           */}
+      {/* ========================================================= */}
+      {activeTab === 'presupuesto' && (
+        <PresupuestoModule
+          anio={anioSeleccionado}
+          productos={productos}
+          colegios={colegios}
+          fichasMap={fichasMap}
+          lotesActivos={lotesActivos}
+          gastosFijos={gastosFijos}
+          gastosFijosEjecucion={gastosFijosEjecucion}
+          analisisReal={analisis}
+          margenCatalogoPct={margenPromedioCatalogoPct}
+          onRefreshParent={() => {
+            loadDashboardData({ silent: true });
+            onRefreshData?.();
+          }}
+        />
+      )}
     </div>
   );
 };

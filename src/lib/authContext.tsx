@@ -23,7 +23,8 @@ interface AuthContextType {
   verifyExpressPin: (
     pin: string,
     userId?: string,
-    requiredRole?: 'admin' | 'vendedor'
+    requiredRole?: 'admin' | 'vendedor',
+    scope?: 'descuento' | 'anulacion' | 'ajuste_venta' | 'inventario_crear'
   ) => Promise<{ success: boolean; authorizedUser?: Usuario; message?: string }>;
   isAdmin: boolean;
   reloadUsuarios: () => Promise<void>;
@@ -268,13 +269,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const verifyExpressPin = async (
     pin: string,
     userId?: string,
-    requiredRole: 'admin' | 'vendedor' = 'admin'
+    requiredRole: 'admin' | 'vendedor' = 'admin',
+    scope: 'descuento' | 'anulacion' | 'ajuste_venta' | 'inventario_crear' = 'descuento'
   ): Promise<{ success: boolean; authorizedUser?: Usuario; message?: string }> => {
     try {
       const res = await fetch('/api/auth/verify-pin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin, userId, requiredRole }),
+        body: JSON.stringify({ pin, userId, requiredRole, scope }),
       });
 
       const json = await res.json();

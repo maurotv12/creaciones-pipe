@@ -9,6 +9,7 @@ interface PinLoginModalProps {
   isOpen: boolean;
   onClose: () => void;
   requiredRole?: 'admin' | 'vendedor';
+  scope?: 'descuento' | 'anulacion' | 'ajuste_venta' | 'inventario_crear';
   onSuccess?: (authorizedUser?: Usuario) => void;
   title?: string;
   description?: string;
@@ -18,6 +19,7 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
   isOpen,
   onClose,
   requiredRole = 'admin',
+  scope = 'descuento',
   onSuccess,
   title = 'Autorización Exprés',
   description = 'Ingresa el PIN de 4 dígitos de Administrador para autorizar esta acción',
@@ -44,7 +46,7 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
 
   const verifyPin = async (inputPin: string) => {
     setVerifying(true);
-    const res = await verifyExpressPin(inputPin, selectedUserId || undefined, requiredRole);
+    const res = await verifyExpressPin(inputPin, selectedUserId || undefined, requiredRole, scope);
     setVerifying(false);
 
     if (res.success) {

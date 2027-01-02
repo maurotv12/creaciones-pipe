@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
+  clearPinAuthCookie,
   getAuthenticatedUser,
   getServerSupabase,
   PIN_AUTH_COOKIE_NAME,
@@ -36,7 +37,7 @@ export async function POST(req: NextRequest) {
 
   const isAdmin = auth.user.rol === 'admin';
   const pinCookie = req.cookies.get(PIN_AUTH_COOKIE_NAME)?.value;
-  const pinAuth = verifyPinAuthToken(pinCookie, auth.user.id);
+  const pinAuth = verifyPinAuthToken(pinCookie, auth.user.id, 'descuento');
 
   const sesionCajaId = String(body.sesion_caja_id || '').trim();
   const metodoPago = body.metodo_pago as 'efectivo' | 'transferencia' | 'mixto';
@@ -363,10 +364,14 @@ export async function POST(req: NextRequest) {
   }
 
   if (!rpcRes.error && rpcRes.data) {
-    return NextResponse.json({
+    const res = NextResponse.json({
       venta: rpcRes.data,
       atomic: true,
     });
+    if (!isAdmin && totalDescuentos > 0) {
+      clearPinAuthCookie(res);
+    }
+    return res;
   }
 
   const rpcMsg = String(rpcRes.error?.message || '');
